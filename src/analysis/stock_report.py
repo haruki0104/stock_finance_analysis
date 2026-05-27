@@ -12,6 +12,7 @@ from src.features.sentiment import calc_sentiment_score
 from src.config import SCORE_WEIGHTS
 from src.backtest.engine import BacktestEngine
 from src.backtest.strategies import SingleStockStrategy
+from src.model.multi_factor import safe_fetch
 
 
 def analyze_accuracy(stock_id: str, price_df: pd.DataFrame) -> dict:
@@ -67,14 +68,15 @@ def analyze_stock(stock_id: str, years: int = 2) -> dict:
 
     accuracy_data = analyze_accuracy(stock_id, price)
 
-    revenue = client.month_revenue(stock_id, start, end)
-    per_df = client.per_pbr(stock_id)
-    dividend = client.dividend(stock_id, start, end)
-    inst = client.institutional_investors(stock_id, start, end)
-    margin = client.margin_short_sale(stock_id, start, end)
-    holdings = client.holding_shares(stock_id, start, end)
-    warrant = client.warrant_daily(stock_id, start, end)
-    info = client.all_stock_info()
+    # Use safe fetching for volatile data
+    revenue = safe_fetch(client.month_revenue, stock_id, start, end)
+    per_df = safe_fetch(client.per_pbr, stock_id)
+    dividend = safe_fetch(client.dividend, stock_id, start, end)
+    inst = safe_fetch(client.institutional_investors, stock_id, start, end)
+    margin = safe_fetch(client.margin_short_sale, stock_id, start, end)
+    holdings = safe_fetch(client.holding_shares, stock_id, start, end)
+    warrant = safe_fetch(client.warrant_daily, stock_id, start, end)
+    info = safe_fetch(client.all_stock_info)
     stock_name = ""
     industry = ""
     if not info.empty:
