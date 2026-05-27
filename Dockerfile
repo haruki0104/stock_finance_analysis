@@ -9,10 +9,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential \
     && rm -rf /var/lib/apt/lists/*
 
-# Copy the requirements file into the container
+# Copy the requirements file first to leverage Docker layer caching
 COPY requirements.txt .
 
-# Install any needed packages specified in requirements.txt
+# Install dependencies (will be cached unless requirements.txt changes)
 RUN pip install --no-cache-dir -r requirements.txt
 
 # Copy the rest of the application code
