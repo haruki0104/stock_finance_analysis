@@ -6,7 +6,15 @@ venv/
 
 # Data
 *.db
-data/
+/data/
+*.csv
+
+# Models (trained artifacts)
+models/
+
+# OS
+.DS_Store
+Thumbs.db
 
 # Reports
 reports/*.png

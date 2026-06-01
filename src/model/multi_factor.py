@@ -26,31 +26,38 @@ class MultiFactorModel:
 
     def score_stock(self, stock_id: str, start_date: str, end_date: str) -> dict | None:
         try:
+            # We assume clients support stock_price; for others, we might need a unified interface
             price = safe_fetch(self.client.stock_price, stock_id, start_date, end_date)
-            revenue = safe_fetch(self.client.month_revenue, stock_id, start_date, end_date)
-            per = safe_fetch(self.client.per_pbr, stock_id, start_date, end_date)
-            dividend = safe_fetch(self.client.dividend, stock_id, start_date, end_date)
-            inst = safe_fetch(self.client.institutional_investors, stock_id, start_date, end_date)
-            margin = safe_fetch(self.client.margin_short_sale, stock_id, start_date, end_date)
-            holdings = pd.DataFrame()
-            try:
-                holdings = self.client.holding_shares(stock_id, start_date, end_date)
-            except Exception:
-                pass
-            warrant = pd.DataFrame()
-            try:
-                warrant = self.client.warrant_daily(stock_id, start_date, end_date)
-            except Exception:
-                pass
-
             if price.empty or len(price) < 20:
                 return None
-
-            fundamental = calc_fundamental_score(stock_id, price, revenue, per, dividend)
-            institutional = calc_institutional_score(stock_id, inst)
+            
+            # For non-TW markets, some metrics might be unavailable, we handle this gracefully
+            fundamental = 0.5
+            institutional = 0.5
+            warrant_s = 0.5
+            sentiment = 0.5
+            
+            # Only compute if supported by client (TaiwanMarketClient)
+            if hasattr(self.client, 'month_revenue'):
+                revenue = safe_fetch(self.client.month_revenue, stock_id, start_date, end_date)
+                per = safe_fetch(self.client.per_pbr, stock_id, start_date, end_date)
+                dividend = safe_fetch(self.client.dividend, stock_id, start_date, end_date)
+                fundamental = calc_fundamental_score(stock_id, price, revenue, per, dividend)
+                
+            if hasattr(self.client, 'institutional_investors'):
+                inst = safe_fetch(self.client.institutional_investors, stock_id, start_date, end_date)
+                institutional = calc_institutional_score(stock_id, inst)
+                
             technical = calc_technical_score(stock_id, price)
-            warrant_s = calc_warrant_score(stock_id, warrant)
-            sentiment = calc_sentiment_score(stock_id, margin, holdings)
+            
+            if hasattr(self.client, 'warrant_daily'):
+                warrant = safe_fetch(self.client.warrant_daily, stock_id, start_date, end_date)
+                warrant_s = calc_warrant_score(stock_id, warrant)
+
+            if hasattr(self.client, 'margin_short_sale'):
+                margin = safe_fetch(self.client.margin_short_sale, stock_id, start_date, end_date)
+                holdings = safe_fetch(self.client.holding_shares, stock_id, start_date, end_date)
+                sentiment = calc_sentiment_score(stock_id, margin, holdings)
 
             total = (
                 fundamental * SCORE_WEIGHTS["fundamental"]
