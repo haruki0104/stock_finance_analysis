@@ -19,7 +19,8 @@ def calc_fundamental_score(stock_id: str, price_df: pd.DataFrame,
         score += per_score * 0.25
         n_signals += 1
 
-    div_score = _dividend_score(dividend_df)
+    # 若 dividend 資料缺失，嘗試從 per_df 的 dividend_yield 估算
+    div_score = _dividend_score(dividend_df, per_df)
     if div_score is not None:
         score += div_score * 0.20
         n_signals += 1
@@ -60,45 +61,76 @@ def _valuation_score(price_df: pd.DataFrame, per_df: pd.DataFrame) -> float | No
     if per_df.empty or "PER" not in per_df.columns:
         return None
     recent = per_df.dropna(subset=["PER"]).tail(60)
-    if len(recent) < 10:
+    if len(recent) == 0:
         return None
     current_per = recent["PER"].iloc[-1]
     if current_per <= 0:
         return 0.5
-    mean_per = recent["PER"].mean()
-    std_per = recent["PER"].std()
-    if std_per == 0:
-        return 0.5
-    z = (current_per - mean_per) / std_per
-    if z < -1.5:
+
+    # 若歷史資料充足，使用 Z-Score
+    if len(recent) >= 10:
+        mean_per = recent["PER"].mean()
+        std_per = recent["PER"].std()
+        if std_per > 0:
+            z = (current_per - mean_per) / std_per
+            if z < -1.5:
+                return 0.9
+            if z < -0.5:
+                return 0.7
+            if z < 0.5:
+                return 0.5
+            if z < 1.5:
+                return 0.3
+            return 0.1
+
+    # 歷史不足時，使用絕對 PER 區間判斷（台股常見區間）
+    if current_per < 12:
         return 0.9
-    if z < -0.5:
+    if current_per < 18:
         return 0.7
-    if z < 0.5:
+    if current_per < 25:
         return 0.5
-    if z < 1.5:
+    if current_per < 35:
         return 0.3
     return 0.1
 
 
-def _dividend_score(dividend_df: pd.DataFrame) -> float | None:
-    if dividend_df.empty:
-        return None
-    df = dividend_df.sort_values("date").tail(3)
-    if df.empty or "cash_dividend" not in df.columns:
-        return None
-    avg_div = df["cash_dividend"].mean()
-    if avg_div > 5:
-        return 1.0
-    if avg_div > 3:
-        return 0.8
-    if avg_div > 1:
-        return 0.6
-    if avg_div > 0.5:
-        return 0.4
-    if avg_div > 0:
-        return 0.2
-    return 0.0
+def _dividend_score(dividend_df: pd.DataFrame, per_df: pd.DataFrame = None) -> float | None:
+    # 優先使用歷史股利資料
+    if not dividend_df.empty:
+        df = dividend_df.sort_values("date").tail(3)
+        if not df.empty and "cash_dividend" in df.columns:
+            avg_div = df["cash_dividend"].mean()
+            if avg_div > 5:
+                return 1.0
+            if avg_div > 3:
+                return 0.8
+            if avg_div > 1:
+                return 0.6
+            if avg_div > 0.5:
+                return 0.4
+            if avg_div > 0:
+                return 0.2
+            return 0.0
+
+    # Fallback: 從 TWSE PER/PBR 的 dividend_yield 估算
+    if per_df is not None and not per_df.empty and "dividend_yield" in per_df.columns:
+        dy = per_df["dividend_yield"].dropna()
+        if not dy.empty:
+            val = dy.iloc[-1]
+            if val > 5:
+                return 1.0
+            if val > 3:
+                return 0.8
+            if val > 2:
+                return 0.6
+            if val > 1:
+                return 0.4
+            if val > 0:
+                return 0.2
+            return 0.0
+
+    return None
 
 
 def _earnings_momentum_score(revenue_df: pd.DataFrame) -> float | None:

@@ -1,6 +1,79 @@
 import backtrader as bt
 from loguru import logger
+from datetime import timedelta
 from src.config import TOP_N_STOCKS
+
+
+class MultiFactorBacktestStrategy(bt.Strategy):
+    """真實多因子回測策略：每個再平衡日動態調用 MultiFactorModel 打分選股"""
+    params = (
+        ("top_n", TOP_N_STOCKS),
+        ("rebalance_day", 4),  # 週五
+        ("lookback_days", 90),
+        ("client", None),
+        ("model", None),
+        ("stock_ids", []),
+        ("max_workers", 10),
+    )
+
+    def __init__(self):
+        self.rebalance_log = []  # 記錄每次選股與因子分數
+        self.prev_top = set()
+
+    def next(self):
+        current_date = self.datas[0].datetime.date(0)
+        if current_date.weekday() != self.params.rebalance_day:
+            return
+        self.rebalance(current_date)
+
+    def rebalance(self, current_date):
+        end_dt = current_date.strftime("%Y-%m-%d")
+        start_dt = (current_date - timedelta(days=self.params.lookback_days)).strftime("%Y-%m-%d")
+
+        try:
+            scores = self.params.model.score_universe(
+                self.params.stock_ids, start_dt, end_dt, max_workers=self.params.max_workers
+            )
+        except Exception as e:
+            logger.warning(f"MultiFactor score failed on {end_dt}: {e}")
+            scores = None
+
+        if scores is None or scores.empty:
+            logger.warning(f"No scores available on {end_dt}, skip rebalance.")
+            return
+
+        top_df = scores.head(self.params.top_n)
+        top_stocks = top_df["stock_id"].astype(str).tolist()
+
+        # 記錄選股與因子分數供後續分析
+        log_entry = {
+            "date": end_dt,
+            "top_stocks": top_stocks,
+            "scores": scores.to_dict("records"),
+        }
+        self.rebalance_log.append(log_entry)
+
+        target_per = self.broker.getvalue() / max(len(top_stocks), 1)
+
+        for data in self.datas:
+            sid = data._name
+            pos = self.getposition(data).size
+            close = data.close[0]
+
+            if sid in top_stocks:
+                if close > 0:
+                    target_size = int(target_per / close / 1000) * 1000
+                    if target_size > 0:
+                        diff = target_size - pos
+                        if diff > 500:
+                            self.buy(data=data, size=diff)
+                        elif diff < -500:
+                            self.sell(data=data, size=abs(diff))
+            elif pos > 0:
+                self.sell(data=data, size=pos)
+
+        self.prev_top = set(top_stocks)
+        logger.info(f"[{end_dt}] Rebalance → TOP {len(top_stocks)}: {top_stocks}")
 
 
 class MultiFactorRotationStrategy(bt.Strategy):

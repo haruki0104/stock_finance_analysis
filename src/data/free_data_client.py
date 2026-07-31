@@ -126,7 +126,12 @@ class FreeDataClient:
         all_data = self.per_pbr_list()
         if all_data.empty:
             return pd.DataFrame()
-        result = all_data[all_data["stock_id"] == stock_id].copy()
+        # TWSE OpenAPI returns stock_id as int, ensure comparison works
+        try:
+            sid_val = int(stock_id)
+        except ValueError:
+            sid_val = stock_id
+        result = all_data[all_data["stock_id"] == sid_val].copy()
         if not result.empty:
             result["date"] = datetime.now().strftime("%Y-%m-%d")
         return result

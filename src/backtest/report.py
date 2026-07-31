@@ -40,6 +40,9 @@ def generate_report(results, strategy_name: str = "MultiFactorRotation",
     total = len(daily_returns)
     win_rate = wins / max(total, 1) * 100
 
+    # 嘗試提取再平衡記錄
+    rebalance_log = getattr(strat, 'rebalance_log', [])
+
     report = {
         "strategy": strategy_name,
         "period": f"{dates[0].strftime('%Y-%m-%d') if dates else 'N/A'} ~ {dates[-1].strftime('%Y-%m-%d') if dates else 'N/A'}",
@@ -52,6 +55,8 @@ def generate_report(results, strategy_name: str = "MultiFactorRotation",
         "max_drawdown_pct": round(max_dd, 2),
         "win_rate_pct": round(win_rate, 2),
         "total_trading_days": total,
+        "rebalance_count": len(rebalance_log),
+        "rebalance_log": rebalance_log,
     }
 
     logger.info(f"\n{'='*55}")

@@ -21,8 +21,9 @@ def safe_fetch(fn, *args, **kwargs):
 
 
 class MultiFactorModel:
-    def __init__(self, client):
+    def __init__(self, client, weights=None):
         self.client = client
+        self.weights = weights or SCORE_WEIGHTS.copy()
 
     def score_stock(self, stock_id: str, start_date: str, end_date: str) -> dict | None:
         try:
@@ -53,11 +54,11 @@ class MultiFactorModel:
             sentiment = calc_sentiment_score(stock_id, margin, holdings)
 
             total = (
-                fundamental * SCORE_WEIGHTS["fundamental"]
-                + institutional * SCORE_WEIGHTS["institutional"]
-                + technical * SCORE_WEIGHTS["technical"]
-                + warrant_s * SCORE_WEIGHTS["warrant"]
-                + sentiment * SCORE_WEIGHTS["sentiment"]
+                fundamental * self.weights["fundamental"]
+                + institutional * self.weights["institutional"]
+                + technical * self.weights["technical"]
+                + warrant_s * self.weights["warrant"]
+                + sentiment * self.weights["sentiment"]
             )
 
             return {
