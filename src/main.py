@@ -582,5 +582,167 @@ def optimize(days, cash, top_n, max_stocks, workers):
     _print_optimization_report(r_default, r_opt, r_bh, factor_ic, opt_weights)
 
 
+# ───────────────────────────────────────────────
+# 0050 ETF 成份股分析
+# ───────────────────────────────────────────────
+
+ETF0050_COMPONENTS = [
+    "2330", "2317", "2454", "6505", "2412", "2308", "2881", "2882", "2891",
+    "1303", "1301", "2886", "2884", "3008", "2382", "3711", "1216", "2885",
+    "2603", "4904", "2207", "5876", "2883", "3034", "3231", "2379", "2327",
+    "2609", "2615", "2356", "2002", "3037", "2890", "2892", "4938", "2357",
+    "2633", "2377", "2376", "5880", "3443", "2404", "6414", "6669", "2889",
+    "2345", "6239", "5347", "5274", "1101",
+]
+
+
+def _get_reasonable_per(stock_id: str) -> tuple[float, float]:
+    """根據產業別給出合理 PER 區間"""
+    # 金融
+    if stock_id in {"2881", "2882", "2891", "2886", "2884", "2885", "2883", "2890", "2892", "5880", "2889", "5876"}:
+        return (12.0, 18.0)
+    # 半導體 / 電子
+    if stock_id in {"2330", "2454", "2379", "3034", "3443", "3231", "3711", "5274", "5347", "3008", "6414", "6669"}:
+        return (18.0, 28.0)
+    # 傳產 / 航運
+    if stock_id in {"2603", "2609", "2615", "2002", "1101", "1216", "2207", "2633", "2404"}:
+        return (10.0, 18.0)
+    # 電腦週邊 / 零組件
+    if stock_id in {"2317", "2382", "2357", "4938", "2356", "2377", "2376", "2345", "6239"}:
+        return (14.0, 22.0)
+    # 通訊 / 電信
+    if stock_id in {"2412", "4904"}:
+        return (14.0, 20.0)
+    # 塑化
+    if stock_id in {"1301", "1303", "6505"}:
+        return (10.0, 16.0)
+    return (15.0, 25.0)
+
+
+@cli.command()
+@click.option("--days", default=90, help="回看天數")
+@click.option("--top-n", default=10, help="顯示前 N 名")
+@click.option("--workers", default=10, help="評分並行執行緒數")
+@click.option("--output", default="", help="輸出 CSV 路徑")
+def analyze_etf(days, top_n, workers, output):
+    """分析 0050 成份股並產出多因子報表"""
+    end = date.today().strftime("%Y-%m-%d")
+    start_dt = datetime.strptime(end, "%Y-%m-%d") - timedelta(days=days)
+    start = start_dt.strftime("%Y-%m-%d")
+
+    client = FreeDataClient()
+    model = MultiFactorModel(client, weights=SCORE_WEIGHTS.copy())
+
+    click.echo(f"\n{'='*65}")
+    click.echo("  0050 成份股多因子分析報告")
+    click.echo(f"  評估期間: {start} ~ {end}")
+    click.echo(f"{'='*65}")
+
+    # 取得 TWSE PER/PBR 清單
+    per_all = client.per_pbr_list()
+
+    valid_ids = []
+    for sid in ETF0050_COMPONENTS:
+        df = client.stock_price(sid, start, end)
+        if not df.empty and len(df) >= 20:
+            valid_ids.append(sid)
+
+    click.echo(f"有效資料: {len(valid_ids)} / {len(ETF0050_COMPONENTS)} 檔")
+
+    click.echo("\n[1/2] 執行多因子評分...")
+    scores = model.score_universe(valid_ids, start, end, max_workers=workers)
+
+    if scores.empty:
+        click.echo("評分失敗，無法產出報表")
+        return
+
+    # 加入 PER 與建議買進價位
+    enriched = []
+    for _, row in scores.iterrows():
+        sid = str(row["stock_id"])
+        per_row = per_all[per_all["stock_id"] == int(sid)] if not per_all.empty else None
+        per = float(per_row["PER"].values[0]) if per_row is not None and not per_row.empty else None
+        dy = float(per_row["dividend_yield"].values[0]) if per_row is not None and not per_row.empty else None
+        name = str(per_row["stock_name"].values[0]) if per_row is not None and not per_row.empty else sid
+
+        eps = row["close_price"] / per if per else None
+        per_low, per_high = _get_reasonable_per(sid)
+        buy_low = round(eps * per_low, 1) if eps else None
+        buy_high = round(eps * per_high, 1) if eps else None
+
+        total = row["total_score"]
+        tech = row["technical"]
+        fund = row["fundamental"]
+
+        if total >= 0.5 and tech >= 0.6 and fund >= 0.4:
+            signal = "BUY"
+        elif total <= 0.35 or (fund <= 0.1 and per and per > per_high * 1.3):
+            signal = "SELL"
+        else:
+            signal = "HOLD"
+
+        enriched.append({
+            "stock_id": sid,
+            "stock_name": name,
+            "total_score": round(total, 4),
+            "fundamental": round(fund, 4),
+            "institutional": round(row["institutional"], 4),
+            "technical": round(tech, 4),
+            "warrant": round(row["warrant"], 4),
+            "sentiment": round(row["sentiment"], 4),
+            "close_price": row["close_price"],
+            "per": round(per, 2) if per else None,
+            "pbr": round(float(per_row["PBR"].values[0]), 2) if per_row is not None and not per_row.empty else None,
+            "dividend_yield": round(dy, 2) if dy else None,
+            "reasonable_per": [per_low, per_high],
+            "suggested_buy_low": buy_low,
+            "suggested_buy_high": buy_high,
+            "signal": signal,
+        })
+
+    report_df = pd.DataFrame(enriched)
+    report_df = report_df.sort_values("total_score", ascending=False).reset_index(drop=True)
+    report_df["rank"] = range(1, len(report_df) + 1)
+
+    # 顯示報表
+    click.echo(f"\n[2/2] 分析完成，共 {len(report_df)} 檔\n")
+    display_cols = [
+        "rank", "stock_id", "stock_name", "total_score", "fundamental",
+        "technical", "close_price", "per", "dividend_yield", "signal",
+        "suggested_buy_high",
+    ]
+    click.echo(report_df[display_cols].head(top_n).to_string(index=False))
+
+    # 顯示買進/賣出建議
+    buys = report_df[report_df["signal"] == "BUY"]
+    sells = report_df[report_df["signal"] == "SELL"]
+    click.echo(f"\n  買進建議: {len(buys)} 檔")
+    if not buys.empty:
+        for _, r in buys.iterrows():
+            click.echo(f"    {r['stock_id']} {r['stock_name']} | 現價 {r['close_price']} | 建議買點 ≤ {r['suggested_buy_high']}")
+    click.echo(f"  賣出建議: {len(sells)} 檔")
+    if not sells.empty:
+        for _, r in sells.iterrows():
+            click.echo(f"    {r['stock_id']} {r['stock_name']} | 現價 {r['close_price']} | PER {r['per']}x")
+
+    # 儲存報表
+    import json as _json
+    report_path = REPORT_DIR / "etf0050_analysis.json"
+    with open(report_path, "w", encoding="utf-8") as f:
+        _json.dump({
+            "date": end,
+            "period": f"{start} ~ {end}",
+            "total_stocks": len(report_df),
+            "data": report_df.to_dict("records"),
+        }, f, ensure_ascii=False, indent=2)
+    click.echo(f"\n  JSON 報表已儲存至 {report_path}")
+
+    if output:
+        report_df.to_csv(output, index=False, encoding="utf-8-sig")
+        click.echo(f"  CSV 報表已儲存至 {output}")
+
+    click.echo(f"{'='*65}")
+
+
 if __name__ == "__main__":
     cli()
