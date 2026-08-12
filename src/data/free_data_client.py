@@ -1,8 +1,10 @@
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import pandas as pd
 import requests
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
 from loguru import logger
 
 from src.config import CACHE_EXPIRE_DAYS
@@ -17,8 +19,18 @@ TWSE_OPENAPI = "https://openapi.twse.com.tw/v1"
 
 class FreeDataClient:
     def __init__(self):
+        # Session with retry policy for transient HTTP errors (429/5xx)
         self._session = requests.Session()
         self._session.headers.update(HEADERS)
+        retry = Retry(
+            total=3,
+            backoff_factor=0.5,
+            status_forcelist=(429, 500, 502, 503, 504),
+            allowed_methods=("GET", "POST"),
+        )
+        adapter = HTTPAdapter(max_retries=retry)
+        self._session.mount("https://", adapter)
+        self._session.mount("http://", adapter)
         self._fm = FinMindClient()
 
     def _twse_date(self, dt: datetime) -> str:
@@ -35,10 +47,13 @@ class FreeDataClient:
         if cache is not None and not cache.empty:
             return cache
 
-        df = self._fm.stock_price(stock_id, start_date, end_date)
-        if not df.empty:
-            set_cache(key, df, stock_id, start_date, end_date)
-            return df
+        try:
+            df = self._fm.stock_price(stock_id, start_date, end_date)
+            if not df.empty:
+                set_cache(key, df, stock_id, start_date, end_date)
+                return df
+        except Exception as e:
+            logger.debug(f"FinMind rate-limited or unavailable for {stock_id}: {e}")
 
         df = self._twse_stock_day(stock_id, start_date, end_date)
         if not df.empty:
@@ -63,8 +78,13 @@ class FreeDataClient:
                     f"{TWSE_BASE}/exchangeReport/STOCK_DAY?response=json&date={date_str}&stockNo={stock_id}",
                     timeout=15,
                 )
-                data = resp.json()
-                if data.get("stat") == "OK" and data.get("data"):
+                # Defensive JSON decoding (TWSE may return HTML on rate-limit)
+                try:
+                    data = resp.json()
+                except ValueError as e:
+                    logger.debug(f"STOCK_DAY JSON decode failed {stock_id} {date_str}: {e}")
+                    return []
+                if data and isinstance(data, dict) and data.get("stat") == "OK" and data.get("data"):
                     return [
                         {
                             "date": self._parse_twse_date(r[0]),
@@ -92,6 +112,7 @@ class FreeDataClient:
         if df.empty:
             return df
         df["date"] = pd.to_datetime(df["date"])
+        # Keep only rows within the requested [start, end] window
         mask = (df["date"] >= start_dt) & (df["date"] <= end_dt)
         return df[mask].sort_values("date").drop_duplicates(subset=["date"]).reset_index(drop=True)
 
@@ -106,7 +127,8 @@ class FreeDataClient:
             data = resp.json()
             rows = [
                 {
-                    "stock_id": item["Code"],
+                    # Zero-pad to 4 digits so string comparison works across markets
+                    "stock_id": str(item["Code"]).zfill(4),
                     "stock_name": item.get("Name", ""),
                     "close_price": float(item.get("ClosePrice", 0) or 0),
                     "dividend_yield": float(item.get("DividendYield", 0) or 0),
@@ -126,12 +148,9 @@ class FreeDataClient:
         all_data = self.per_pbr_list()
         if all_data.empty:
             return pd.DataFrame()
-        # TWSE OpenAPI returns stock_id as int, ensure comparison works
-        try:
-            sid_val = int(stock_id)
-        except ValueError:
-            sid_val = stock_id
-        result = all_data[all_data["stock_id"] == sid_val].copy()
+        # stock_id stored as zero-padded string; normalize input the same way
+        sid_norm = str(stock_id).zfill(4)
+        result = all_data[all_data["stock_id"] == sid_norm].copy()
         if not result.empty:
             result["date"] = datetime.now().strftime("%Y-%m-%d")
         return result
@@ -153,10 +172,14 @@ class FreeDataClient:
         cache = get_cached(key, "", "", "", CACHE_EXPIRE_DAYS * 7)
         if cache is not None and not cache.empty:
             return cache
-        df = self._fm.all_stock_info()
-        if not df.empty:
-            set_cache(key, df, "", "", "")
-            return df
+        try:
+            df = self._fm.all_stock_info()
+            if not df.empty:
+                set_cache(key, df, "", "", "")
+                return df
+        except Exception as e:
+            logger.warning(f"Stock info API unavailable: {e}")
+        # Defensive fallback so the pipeline never hard-crashes
         return _fallback_stocks()
 
     def holding_shares(self, stock_id: str, start_date: str, end_date: str) -> pd.DataFrame:

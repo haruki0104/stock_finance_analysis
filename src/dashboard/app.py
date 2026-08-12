@@ -4,26 +4,29 @@ import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 from datetime import datetime, timedelta
 
-from src.data.free_data_client import FreeDataClient
+from src.data.market_clients import TaiwanMarketClient, USMarketClient, JapanMarketClient
 from src.data.cache_manager import init_db
 from src.model.multi_factor import MultiFactorModel
 from src.model.signal import generate_signals
 from src.config import BACKTEST_START, BACKTEST_END
 
-st.set_page_config(page_title="台股多因子分析系統", layout="wide")
-st.title("台股多因子分析系統")
+st.set_page_config(page_title="全球多因子分析系統", layout="wide")
+st.title("全球多因子分析系統")
 
 init_db()
 
-if "client" not in st.session_state:
-    st.session_state.client = FreeDataClient()
-if "model" not in st.session_state:
-    st.session_state.model = MultiFactorModel(st.session_state.client)
+MARKET_CLIENTS = {
+    "TW": TaiwanMarketClient(),
+    "US": USMarketClient(),
+    "JP": JapanMarketClient()
+}
 
-client = st.session_state.client
-model = st.session_state.model
+st.sidebar.header("市場與參數設定")
+market = st.sidebar.selectbox("選擇市場", ["TW", "US", "JP"])
+client = MARKET_CLIENTS[market]
+model = MultiFactorModel(client)
 
-st.sidebar.header("參數設定")
+st.sidebar.header("分析設定")
 start_date = st.sidebar.date_input("開始日期", pd.to_datetime(BACKTEST_START))
 end_date = st.sidebar.date_input("結束日期", pd.to_datetime(BACKTEST_END))
 top_n = st.sidebar.slider("選取標的數", 5, 50, 10)
@@ -33,25 +36,39 @@ if run_btn:
     start_str = start_date.strftime("%Y-%m-%d")
     end_str = end_date.strftime("%Y-%m-%d")
 
-    with st.spinner("正在獲取上市櫃股票清單..."):
-        stock_info = client.all_stock_info()
-        if "stock_id" not in stock_info.columns:
-            stock_info = stock_info.rename(columns={"code": "stock_id"})
-        stock_ids = stock_info["stock_id"].astype(str).tolist()[:50]
+    # Mock stock list for US/JP if we don't have a full universe
+    if market == "TW":
+        with st.spinner("正在獲取台股清單..."):
+            stock_info = client.all_stock_info()
+            if "stock_id" not in stock_info.columns:
+                stock_info = stock_info.rename(columns={"code": "stock_id"})
+            stock_ids = stock_info["stock_id"].astype(str).tolist()[:50]
+    elif market == "US":
+        stock_ids = ["AAPL", "MSFT", "GOOGL", "AMZN", "NVDA"]
+        stock_info = pd.DataFrame({"stock_id": stock_ids, "stock_name": stock_ids})
+    else:
+        stock_ids = ["7203", "9984", "6758", "6861"]
+        stock_info = pd.DataFrame({"stock_id": stock_ids, "stock_name": stock_ids})
 
-    with st.spinner(f"正在評分 {len(stock_ids)} 檔個股 (多執行緒)..."):
+    with st.spinner(f"正在評分 {len(stock_ids)} 檔個股 ({market})..."):
         scores = model.score_universe(stock_ids, start_str, end_str, max_workers=10)
 
     if scores.empty:
-        st.error("無法取得評分結果，請檢查網路連線")
+        st.error("無法取得評分結果")
     else:
-        name_map = stock_info[["stock_id", "stock_name"]].drop_duplicates()
-        name_map["stock_id"] = name_map["stock_id"].astype(str)
         signals = generate_signals(scores)
         signals["signal"] = signals.apply(
             lambda r: "BUY" if r["rank"] <= top_n else "HOLD", axis=1
         )
-        signals = signals.merge(name_map, on="stock_id", how="left")
+        
+        # Merge names if available
+        if market == "TW":
+            name_map = stock_info[["stock_id", "stock_name"]].drop_duplicates()
+            name_map["stock_id"] = name_map["stock_id"].astype(str)
+            signals = signals.merge(name_map, on="stock_id", how="left")
+        else:
+            signals["stock_name"] = signals["stock_id"]
+
         signals["stock_name"] = signals["stock_name"].fillna("")
 
         col1, col2, col3, col4, col5 = st.columns(5)

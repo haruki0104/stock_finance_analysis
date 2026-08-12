@@ -1,29 +1,38 @@
-# Use an official Python runtime as a parent image
-FROM python:3.10-slim
+# --- Stage 1: Builder (Build Layer) ---
+FROM python:3.10-slim AS builder
 
-# Set the working directory in the container
 WORKDIR /app
 
-# Install system dependencies
+# Install system dependencies needed for building some Python packages
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential \
     && rm -rf /var/lib/apt/lists/*
 
-# Copy the requirements file into the container
+# Copy requirements and install dependencies
+# We install to a local path to easily copy it to the next stage
 COPY requirements.txt .
+RUN pip install --user --no-cache-dir -r requirements.txt
 
-# Install any needed packages specified in requirements.txt
-RUN pip install --no-cache-dir -r requirements.txt
 
-# Copy the rest of the application code
-COPY . .
+# --- Stage 2: Runtime (Run Layer) ---
+FROM python:3.10-slim AS runtime
 
-# Create necessary directories
-RUN mkdir -p data reports
+WORKDIR /app
 
 # Set environment variables
 ENV PYTHONUNBUFFERED=1
 ENV PYTHONPATH=/app
+# Ensure binaries installed by pip --user are in the PATH
+ENV PATH=/root/.local/bin:$PATH
+
+# Copy only the installed python packages from the builder stage
+COPY --from=builder /root/.local /root/.local
+
+# Copy the rest of the application code
+COPY . .
+
+# Create necessary directories for data and reports
+RUN mkdir -p data reports
 
 # Expose the port for Streamlit
 EXPOSE 8501

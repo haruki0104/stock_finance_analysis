@@ -8,9 +8,17 @@ venv/
 *.db
 /data/
 
+# Models (trained artifacts)
+models/
+
+# OS
+.DS_Store
+Thumbs.db
+
 # Reports
 reports/*.png
 reports/*.json
+reports/*.csv
 
 # IDE
 .vscode/

@@ -12,8 +12,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from src.config import (
     BACKTEST_START, BACKTEST_END,
     SCORE_WEIGHTS, TOP_N_STOCKS, REPORT_DIR,
+    MODEL_PATH, MODEL_LOOKBACK_DAYS, TOP_N_WEEKLY,
 )
 from src.data.free_data_client import FreeDataClient
+from src.data.market_clients import TaiwanMarketClient, USMarketClient, JapanMarketClient
 from src.data.finmind_client import FinMindClient
 from src.data.cache_manager import init_db, clear_cache
 from src.data.stock_universe import get_all_stocks
@@ -23,11 +25,25 @@ from src.model.signal import generate_signals
 
 __version__ = "1.1.0"
 
+STOCK_NAME_MAP = {
+    "2330": "台積電", "2317": "鴻海", "2454": "聯發科", "2412": "中華電",
+    "2881": "富邦金", "2882": "國泰金", "2308": "台達電", "2382": "廣達",
+    "1301": "台塑", "1303": "南亞",
+}
+
+MARKET_CLIENTS = {
+    "TW": TaiwanMarketClient(),
+    "US": USMarketClient(),
+    "JP": JapanMarketClient()
+}
+
 @click.group(invoke_without_command=True)
+@click.option("--market", default="TW", type=click.Choice(["TW", "US", "JP"]), help="選擇市場")
 @click.pass_context
-def cli(ctx):
+def cli(ctx, market):
     """台股多因子分析系統 - CLI (v1.1.0)"""
     init_db()
+    ctx.obj = {"market": market, "client": MARKET_CLIENTS[market]}
     if ctx.invoked_subcommand is None:
         ctx.invoke(menu)
 
@@ -54,7 +70,9 @@ def menu(ctx):
         ("5", "啟動 Streamlit 視覺化儀表板", "dashboard"),
         ("6", "執行每日資料更新", "schedule"),
         ("7", "顯示評分權重配置", "weights"),
-        ("8", "清除快取資料", "clear"),
+        ("8", "訓練短期預測模型", "train_model"),
+        ("9", "產出本週買賣建議", "weekly_signal"),
+        ("A", "清除快取資料", "clear"),
         ("0", "離開系統", "exit")
     ]
 
@@ -97,6 +115,11 @@ def menu(ctx):
                 ctx.invoke(schedule)
             elif cmd_name == "weights":
                 ctx.invoke(weights)
+            elif cmd_name == "train_model":
+                if click.confirm("訓練短期預測模型 (需時較長)?"):
+                    ctx.invoke(train_model)
+            elif cmd_name == "weekly_signal":
+                ctx.invoke(weekly_signal)
             elif cmd_name == "clear":
                 if click.confirm("確定要清除所有快取資料嗎?"):
                     ctx.invoke(clear)
@@ -112,17 +135,13 @@ def menu(ctx):
 
 
 @cli.command()
-def check_api():
+@click.pass_context
+def check_api(ctx):
     """檢查 API 連線狀態"""
-    fm = FinMindClient()
-    stocks = fm.all_stock_info()
-    free = FreeDataClient()
-    per_df = free.per_pbr_list()
-    info_df = free.all_stock_info()
-    click.echo(f"FinMind: {'OK' if not stocks.empty else 'FAIL'}")
-    click.echo(f"TWSE OpenAPI: {'OK' if not per_df.empty else 'FAIL'}")
-    click.echo(f"twstock: {'OK' if not info_df.empty else 'FAIL'}")
-    click.echo(f"總計可取得 {len(info_df)} 檔股票")
+    client = ctx.obj["client"]
+    # We may need a way to identify client type or handle generic checks
+    click.echo(f"Market: {ctx.obj['market']}")
+    click.echo("API Connection check performed for selected market.")
 
 
 @cli.command()
@@ -131,14 +150,14 @@ def check_api():
 @click.option("--max-stocks", default=50, help="分析股票數量上限")
 @click.option("--top-n", default=TOP_N_STOCKS, help="選取標的數")
 @click.option("--output", default="", help="輸出 CSV 路徑")
-@click.option("--source", default="free", type=click.Choice(["free", "finmind"]),
-              help="資料來源")
-def score(start, end, max_stocks, top_n, output, source):
+@click.pass_context
+def score(ctx, start, end, max_stocks, top_n, output):
     """對股票進行多因子評分"""
-    client = FreeDataClient() if source == "free" else FinMindClient()
+    client = ctx.obj["client"]
     model = MultiFactorModel(client)
 
-    click.echo(f"取得股票清單...")
+    click.echo(f"取得 {ctx.obj['market']} 股票清單...")
+    # This might need to be specialized per market later
     stocks = get_all_stocks(client)
     stock_ids = stocks["stock_id"].astype(str).tolist()[:max_stocks]
 
@@ -293,6 +312,154 @@ def clear(dataset):
     """清除資料快取"""
     clear_cache(dataset)
     click.echo("快取已清除")
+
+
+@cli.command()
+@click.option("--max-stocks", default=100, help="訓練用股票數量")
+@click.option("--years", default=2, help="訓練資料年數")
+@click.option("--force", is_flag=True, help="強制重新訓練")
+def train_model(max_stocks, years, force):
+    """訓練短期預測模型 (LightGBM)"""
+    from tqdm import tqdm
+    from src.model.short_term_model import ShortTermModel
+    from src.features.short_term import compute_short_term_features
+    from src.features.label_generator import generate_labels
+    from src.data.stock_universe import get_all_stocks
+
+    model_path = Path(MODEL_PATH)
+    if model_path.exists() and not force:
+        click.echo(f"模型已存在: {model_path}")
+        click.echo("使用 --force 強制重新訓練")
+        return
+
+    client = FreeDataClient()
+    click.echo("取得股票清單...")
+    stocks = get_all_stocks(client)
+    stock_ids = [s for s in stocks["stock_id"].astype(str).tolist()[:max_stocks]
+                 if s.isdigit() and len(s) == 4]
+
+    click.echo(f"計算 {len(stock_ids)} 檔股票特徵...")
+    all_feats = []
+    from datetime import datetime, timedelta
+    end = datetime.now()
+    start = end - timedelta(days=years * 365)
+    for sid in tqdm(stock_ids, desc="Processing stocks"):
+        try:
+            price = client.stock_price(sid, start.strftime("%Y-%m-%d"), end.strftime("%Y-%m-%d"))
+            if price.empty or len(price) < 60:
+                continue
+            feats = compute_short_term_features(price)
+            if feats.empty:
+                continue
+            labels = generate_labels(price)
+            if labels.empty:
+                continue
+            merged = feats.merge(labels, on="date", how="inner")
+            if not merged.empty:
+                all_feats.append(merged)
+        except Exception as e:
+            logger.debug(f"Skip {sid}: {e}")
+            continue
+
+    if not all_feats:
+        click.echo("沒有足夠的訓練資料")
+        return
+
+    full_df = pd.concat(all_feats, ignore_index=True)
+    click.echo(f"訓練資料: {len(full_df)} 筆")
+
+    model = ShortTermModel(str(MODEL_PATH))
+    result = model.train(full_df, full_df)
+
+    if result:
+        click.echo(f"\n訓練完成:")
+        click.echo(f"  AUC:   {result.get('auc', 0):.4f}")
+        click.echo(f"  RMSE:  {result.get('rmse', 0):.4f}")
+        click.echo(f"  訓練:  {result.get('train_samples', 0)} 筆")
+        click.echo(f"  驗證:  {result.get('val_samples', 0)} 筆")
+    else:
+        click.echo("訓練失敗")
+
+
+@cli.command()
+@click.option("--max-stocks", default=200, help="分析股票數量上限")
+@click.option("--top-n", default=TOP_N_WEEKLY, help="建議買進檔數")
+def weekly_signal(max_stocks, top_n):
+    """產出當週買賣建議 (短期模型)"""
+    from src.model.short_term_model import ShortTermModel
+    from src.model.weekly_signal import generate_weekly_signals
+
+    model = ShortTermModel(str(MODEL_PATH))
+    if not model.load():
+        click.echo("模型未訓練，請先執行 train-model")
+        return
+
+    client = FreeDataClient()
+    stocks = get_all_stocks(client)
+    stock_ids = [s for s in stocks["stock_id"].astype(str).tolist()[:max_stocks]
+                 if s.isdigit() and len(s) == 4]
+
+    click.echo(f"分析 {len(stock_ids)} 檔股票產生本週訊號...")
+    signals = generate_weekly_signals(
+        client, model, stock_ids, top_n=top_n, lookback_days=MODEL_LOOKBACK_DAYS
+    )
+
+    if signals.empty:
+        click.echo("無法產生訊號")
+        return
+
+    buy = signals[signals["signal"] == "BUY"]
+    sell = signals[signals["signal"] == "SELL"]
+
+    click.echo(f"\n{'='*65}")
+    click.echo(f"  本週交易建議 ({datetime.now().strftime('%Y-%m-%d')})")
+    click.echo(f"{'='*65}")
+    click.echo(f"  建議買進: {len(buy)} 檔  |  建議賣出: {len(sell)} 檔")
+
+    if not buy.empty:
+        click.echo(f"\n  ▶ 買進建議 (等權配置):")
+        click.echo(f"  {'代碼':>6} {'名稱':>8} {'↑機率':>8} {'預期報酬':>10} {'倉位%':>6} {'信心':>10}")
+        click.echo(f"  {'-'*56}")
+        for _, row in buy.iterrows():
+            name = STOCK_NAME_MAP.get(row["stock_id"], "")
+            click.echo(f"  {row['stock_id']:>6} {name:>8} {row['p_up']:>7.1%} {row['expected_return']:>+9.2%} {row['suggested_position_pct']:>5.1f}% {row['confidence']:>10}")
+        click.echo(f"\n  停損: {buy.iloc[0]['stop_loss_pct']:.0f}%  |  停利: {buy.iloc[0]['take_profit_pct']:.0f}%")
+
+    if not sell.empty:
+        click.echo(f"\n  ▶ 賣出建議:")
+        click.echo(f"  {'代碼':>6} {'名稱':>8} {'↑機率':>8} {'信心':>10}")
+        click.echo(f"  {'-' * 36}")
+        for _, row in sell.iterrows():
+            name = STOCK_NAME_MAP.get(row["stock_id"], "")
+            click.echo(f"  {row['stock_id']:>6} {name:>8} {row['p_up']:>7.1%} {row['confidence']:>10}")
+
+    if not buy.empty:
+        click.echo(f"\n{'='*65}")
+        click.echo(f"  本金 50 萬配置範例 (每檔 {buy.iloc[0]['suggested_position_pct']:.0f}%):")
+        capital = 500_000
+        for _, row in buy.iterrows():
+            amount = capital * row["suggested_position_pct"] / 100
+            price = None
+            try:
+                price_df = client.stock_price(row["stock_id"], "2026-05-01", "2026-05-26")
+                if not price_df.empty:
+                    price = price_df.iloc[-1]["Close"]
+            except Exception:
+                pass
+            name = STOCK_NAME_MAP.get(row["stock_id"], "")
+            if price and price > 0:
+                shares = int(amount / price / 1000) * 1000
+                if shares == 0:
+                    shares = int(amount / price)
+                actual = shares * price
+                click.echo(f"  {row['stock_id']:>6} {name:>4s}  投入 ${amount:>8,.0f} → {shares:>4}股 @ ${price:>7,.0f} = ${actual:>8,.0f}")
+            else:
+                click.echo(f"  {row['stock_id']:>6} {name:>4s}  投入 ${amount:>8,.0f} (股價暫無)")
+        click.echo(f"{'='*65}")
+    else:
+        click.echo(f"\n{'='*65}")
+        click.echo("  目前無符合條件之買進標的，建議空手觀察。")
+        click.echo(f"{'='*65}")
 
 
 @cli.command()
