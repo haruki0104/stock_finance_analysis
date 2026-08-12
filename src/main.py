@@ -482,8 +482,14 @@ def weights():
 # ───────────────────────────────────────────────
 
 def _run_backtest_engine(cash, valid_sids, price_data, client, model,
-                         top_n, workers, strategy_type="multifactor"):
-    """通用回測執行器，返回 generate_report 的 dict"""
+                         top_n, workers, strategy_type="multifactor",
+                         report_prefix=None):
+    """通用回測執行器，返回 generate_report 的 dict
+
+    report_prefix: 若給定，則 report 檔名與圖表標題改用此名稱
+                   (例如 'ETF0050_Multifactor' → etf0050_multifactor_report.json/png)，
+                   避免覆蓋其他命令產出的 multifactor_report.* / buyhold_report.*
+    """
     from src.backtest.engine import BacktestEngine
     from src.backtest.strategies import (
         MultiFactorBacktestStrategy,
@@ -510,7 +516,8 @@ def _run_backtest_engine(cash, valid_sids, price_data, client, model,
         raise ValueError(f"Unknown strategy_type: {strategy_type}")
 
     results = engine.run()
-    return generate_report(results, strategy_name=strategy_type.title())
+    strategy_name = report_prefix if report_prefix else strategy_type.title()
+    return generate_report(results, strategy_name=strategy_name)
 
 
 def _calculate_rank_ic(rebalance_log, price_data, days=5):
@@ -994,6 +1001,7 @@ def backtest_etf(days, cash, top_n, workers):
     r_mf = _run_backtest_engine(
         cash, valid_sids, price_data, client, model,
         top_n, workers, strategy_type="multifactor",
+        report_prefix="ETF0050_Multifactor",
     )
 
     # [2/3] Buy&Hold 基準
@@ -1001,6 +1009,7 @@ def backtest_etf(days, cash, top_n, workers):
     r_bh = _run_backtest_engine(
         cash, valid_sids, price_data, None, None,
         top_n, workers, strategy_type="buyhold",
+        report_prefix="ETF0050_Buyhold",
     )
 
     def _fmt(r):
