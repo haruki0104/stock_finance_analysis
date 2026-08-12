@@ -1,6 +1,4 @@
 import pandas as pd
-import numpy as np
-from loguru import logger
 
 
 def calc_institutional_score(stock_id: str, inst_df: pd.DataFrame) -> float:

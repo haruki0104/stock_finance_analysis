@@ -9,10 +9,20 @@ from src.data.cache_manager import init_db
 from src.data.free_data_client import FreeDataClient
 
 
-client = FreeDataClient()
+# Lazy module-level client (avoids import-time network setup).
+# Use get_client() to access; instantiated on first use.
+_client = None
+
+
+def get_client() -> FreeDataClient:
+    global _client
+    if _client is None:
+        _client = FreeDataClient()
+    return _client
 
 
 def update_stock_prices(stock_ids: list[str] = None):
+    client = get_client()
     today = datetime.date.today()
     start = (today - datetime.timedelta(days=365)).strftime("%Y-%m-%d")
     end = today.strftime("%Y-%m-%d")
@@ -40,11 +50,13 @@ def update_stock_prices(stock_ids: list[str] = None):
 
 
 def update_per_pbr():
+    client = get_client()
     df = client.per_pbr_list()
     logger.info(f"PER/PBR updated: {len(df)} records")
 
 
 def daily_update():
+    client = get_client()
     logger.info("Starting daily data update...")
     update_per_pbr()
     info = client.all_stock_info()

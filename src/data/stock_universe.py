@@ -6,7 +6,7 @@ def get_all_stocks(client) -> pd.DataFrame:
     df = client.all_stock_info()
     if df.empty:
         logger.warning("No stock info from data client, fallback to hardcoded list")
-        return _fallback_stocks()
+        return fallback_stocks()
 
     df = df.copy()
     if "stock_id" not in df.columns and "code" in df.columns:
@@ -22,12 +22,12 @@ def get_all_stocks(client) -> pd.DataFrame:
         df = df[df["market"].isin(["TWSE", "TPEx"])].copy()
 
     if "stock_id" not in df.columns:
-        return _fallback_stocks()
+        return fallback_stocks()
 
     df["stock_id"] = df["stock_id"].astype(str).str.strip()
     df = df[df["stock_id"].str.match(r"^\d{4}$") != False]
     if df.empty:
-        return _fallback_stocks()
+        return fallback_stocks()
 
     for col in ["stock_name", "industry_category"]:
         if col not in df.columns:
@@ -37,7 +37,12 @@ def get_all_stocks(client) -> pd.DataFrame:
     return df[["stock_id", "stock_name", "industry_category"]].drop_duplicates()
 
 
-def _fallback_stocks() -> pd.DataFrame:
+def fallback_stocks() -> pd.DataFrame:
+    """Hardcoded fallback list used when no live stock info is available.
+
+    Shared by stock_universe.get_all_stocks and FreeDataClient.all_stock_info
+    so the pipeline never hard-crashes when APIs are down.
+    """
     stocks = [
         ("2330", "台積電", "半導體"),
         ("2317", "鴻海", "其他電子"),
@@ -51,6 +56,10 @@ def _fallback_stocks() -> pd.DataFrame:
         ("1303", "南亞", "塑膠"),
     ]
     return pd.DataFrame(stocks, columns=["stock_id", "stock_name", "industry_category"])
+
+
+# Back-compat: callers may import the private name directly.
+_fallback_stocks = fallback_stocks
 
 
 def filter_tradable(df: pd.DataFrame, price_df: pd.DataFrame) -> pd.DataFrame:

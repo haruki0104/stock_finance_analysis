@@ -19,14 +19,23 @@ class TaiwanStockData(bt.feeds.PandasData):
 
 
 class TaiwanCommission(bt.CommInfoBase):
+    """Taiwan stock commission + sell-side securities transaction tax.
+
+    - 手續費: 0.1425% (買賣皆收)
+    - 證所稅/賣出手續費: 0.3% (僅賣出)
+    """
     params = (
         ("commission", TRADING_FEE_RATE),
+        ("tax_rate", TAX_RATE),
         ("stocklike", True),
         ("commtype", bt.CommInfoBase.COMM_PERC),
     )
 
     def _getcommission(self, size, price, pseudoexec):
         comm = abs(size) * price * self.p.commission
+        # Sell-side: add 0.3% transaction tax (size < 0 = sell)
+        if size < 0:
+            comm += abs(size) * price * self.p.tax_rate
         return comm
 
 

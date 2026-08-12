@@ -1,14 +1,40 @@
 import backtrader as bt
 from loguru import logger
 from datetime import timedelta
-from src.config import TOP_N_STOCKS
+from src.config import TOP_N_STOCKS, REBALANCE_WEEKDAY, REBALANCE_MIN_DIFF_SHARES, SHARE_LOT_SIZE
+
+
+def _rebalance_equal_weight(strategy: bt.Strategy, top_stocks: list[str]) -> None:
+    """Equal-weight rebalance helper shared by multi-factor strategies.
+
+    - Each top stock targets `portfolio_value / n_top` (rounded down to
+      SHARE_LOT_SIZE-share round lots, Taiwan rule).
+    - Skips orders smaller than REBALANCE_MIN_DIFF_SHARES to avoid churn.
+    - Closes positions for stocks leaving the top list.
+    """
+    target_per = strategy.broker.getvalue() / max(len(top_stocks), 1)
+    for data in strategy.datas:
+        sid = data._name
+        pos = strategy.getposition(data).size
+        close = data.close[0]
+        if sid in top_stocks:
+            if close > 0:
+                target_size = int(target_per / close / SHARE_LOT_SIZE) * SHARE_LOT_SIZE
+                if target_size > 0:
+                    diff = target_size - pos
+                    if diff > REBALANCE_MIN_DIFF_SHARES:
+                        strategy.buy(data=data, size=diff)
+                    elif diff < -REBALANCE_MIN_DIFF_SHARES:
+                        strategy.sell(data=data, size=abs(diff))
+        elif pos > 0:
+            strategy.sell(data=data, size=pos)
 
 
 class MultiFactorBacktestStrategy(bt.Strategy):
     """真實多因子回測策略：每個再平衡日動態調用 MultiFactorModel 打分選股"""
     params = (
         ("top_n", TOP_N_STOCKS),
-        ("rebalance_day", 4),  # 週五
+        ("rebalance_day", REBALANCE_WEEKDAY),  # 週五
         ("lookback_days", 90),
         ("client", None),
         ("model", None),
@@ -53,24 +79,7 @@ class MultiFactorBacktestStrategy(bt.Strategy):
         }
         self.rebalance_log.append(log_entry)
 
-        target_per = self.broker.getvalue() / max(len(top_stocks), 1)
-
-        for data in self.datas:
-            sid = data._name
-            pos = self.getposition(data).size
-            close = data.close[0]
-
-            if sid in top_stocks:
-                if close > 0:
-                    target_size = int(target_per / close / 1000) * 1000
-                    if target_size > 0:
-                        diff = target_size - pos
-                        if diff > 500:
-                            self.buy(data=data, size=diff)
-                        elif diff < -500:
-                            self.sell(data=data, size=abs(diff))
-            elif pos > 0:
-                self.sell(data=data, size=pos)
+        _rebalance_equal_weight(self, top_stocks)
 
         self.prev_top = set(top_stocks)
         logger.info(f"[{end_dt}] Rebalance → TOP {len(top_stocks)}: {top_stocks}")
@@ -79,7 +88,7 @@ class MultiFactorBacktestStrategy(bt.Strategy):
 class MultiFactorRotationStrategy(bt.Strategy):
     params = (
         ("top_n", TOP_N_STOCKS),
-        ("rebalance_day", 4),
+        ("rebalance_day", REBALANCE_WEEKDAY),
     )
 
     def __init__(self):
@@ -130,24 +139,7 @@ class MultiFactorRotationStrategy(bt.Strategy):
         ranked = sorted(scores.items(), key=lambda x: x[1], reverse=True)
         top_stocks = [s[0] for s in ranked[:self.params.top_n]]
 
-        target_per = self.broker.getvalue() / max(len(top_stocks), 1)
-
-        for data in self.datas:
-            sid = data._name
-            pos = self.getposition(data).size
-            close = data.close[0]
-
-            if sid in top_stocks:
-                if close > 0:
-                    target_size = int(target_per / close / 1000) * 1000
-                    if target_size > 0:
-                        diff = target_size - pos
-                        if diff > 500:
-                            self.buy(data=data, size=diff)
-                        elif diff < -500:
-                            self.sell(data=data, size=abs(diff))
-            elif pos > 0:
-                self.sell(data=data, size=pos)
+        _rebalance_equal_weight(self, top_stocks)
 
 
 class SingleStockStrategy(bt.Strategy):
