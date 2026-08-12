@@ -25,3 +25,6 @@ reports/*.csv
 .idea/
 *.swp
 *.swo
+
+# opencode session logs
+session-ses_*.md

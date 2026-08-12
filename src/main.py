@@ -827,7 +827,8 @@ def analyze_etf(days, top_n, workers, output):
     enriched = []
     for _, row in scores.iterrows():
         sid = str(row["stock_id"])
-        per_row = per_all[per_all["stock_id"] == int(sid)] if not per_all.empty else None
+        # per_all["stock_id"] is a zero-padded string (see FreeDataClient.per_pbr_list)
+        per_row = per_all[per_all["stock_id"] == sid] if not per_all.empty else None
         per = float(per_row["PER"].values[0]) if per_row is not None and not per_row.empty else None
         dy = float(per_row["dividend_yield"].values[0]) if per_row is not None and not per_row.empty else None
         name = str(per_row["stock_name"].values[0]) if per_row is not None and not per_row.empty else sid
@@ -908,6 +909,127 @@ def analyze_etf(days, top_n, workers, output):
         report_df.to_csv(output, index=False, encoding="utf-8-sig")
         click.echo(f"  CSV 報表已儲存至 {output}")
 
+    click.echo(f"{'='*65}")
+
+
+def _build_prediction_record(model, valid_sids, pred_date, workers, lookback_days=90):
+    """Score today and emit per-stock prediction record for +2 week validation.
+
+    Schema matches what `src/validate_prediction.py` consumes:
+        top-level: prediction_date, validation_date, universe, stocks[]
+        each stock: stock_id, close_price, expected_direction_2w, signal, total_score
+    """
+    end = pred_date
+    start_dt = datetime.strptime(end, "%Y-%m-%d") - timedelta(days=lookback_days)
+    start = start_dt.strftime("%Y-%m-%d")
+
+    scores = model.score_universe(valid_sids, start, end, max_workers=workers)
+    if scores.empty:
+        return None
+
+    n = len(scores)
+    n_sell = max(3, int(n * 0.05))  # bottom 5% (min 3) → SELL/down
+    stocks = []
+    for _, row in scores.iterrows():
+        sid = str(row["stock_id"])
+        rank = int(row["rank"])
+        if rank <= TOP_N_STOCKS:
+            expected, signal = "up", "BUY"
+        elif rank > n - n_sell:
+            expected, signal = "down", "SELL"
+        else:
+            expected, signal = "flat", "HOLD"
+        stocks.append({
+            "stock_id": sid,
+            "close_price": float(row["close_price"]),
+            "expected_direction_2w": expected,
+            "signal": signal,
+            "total_score": round(float(row["total_score"]), 4),
+        })
+
+    return {
+        "prediction_date": pred_date,
+        "validation_date": (datetime.strptime(pred_date, "%Y-%m-%d") + timedelta(days=14)).strftime("%Y-%m-%d"),
+        "universe": "ETF0050",
+        "stocks": stocks,
+    }
+
+
+@cli.command("backtest-etf")
+@click.option("--days", default=90, help="回測天數")
+@click.option("--cash", default=1_000_000, help="初始資金")
+@click.option("--top-n", default=TOP_N_STOCKS, help="持有標的數")
+@click.option("--workers", default=10, help="評分並行執行緒數")
+def backtest_etf(days, cash, top_n, workers):
+    """對 0050 成份股執行多因子回測 + Buy&Hold 基準，並產出預測紀錄 (供兩週後驗證)"""
+    end = date.today().strftime("%Y-%m-%d")
+    start_dt = datetime.strptime(end, "%Y-%m-%d") - timedelta(days=days)
+    start = start_dt.strftime("%Y-%m-%d")
+
+    client = FreeDataClient()
+    model = MultiFactorModel(client, weights=SCORE_WEIGHTS.copy())
+
+    click.echo(f"\n{'='*65}")
+    click.echo("  0050 成份股回測與預測")
+    click.echo(f"  回測期間: {start} ~ {end} ({days} 天)")
+    click.echo(f"{'='*65}")
+
+    # 預載價格資料
+    price_data = {}
+    valid_sids = []
+    for sid in ETF0050_COMPONENTS:
+        df = client.stock_price(sid, start, end)
+        if not df.empty and len(df) >= 20:
+            price_data[sid] = df
+            valid_sids.append(sid)
+    click.echo(f"有效資料: {len(valid_sids)} / {len(ETF0050_COMPONENTS)} 檔")
+
+    if not valid_sids:
+        click.echo("無有效資料，無法回測")
+        click.echo(f"{'='*65}")
+        return
+
+    # [1/3] 多因子策略回測
+    click.echo("\n[1/3] 執行多因子策略回測...")
+    r_mf = _run_backtest_engine(
+        cash, valid_sids, price_data, client, model,
+        top_n, workers, strategy_type="multifactor",
+    )
+
+    # [2/3] Buy&Hold 基準
+    click.echo("[2/3] 執行 Buy&Hold 基準回測...")
+    r_bh = _run_backtest_engine(
+        cash, valid_sids, price_data, None, None,
+        top_n, workers, strategy_type="buyhold",
+    )
+
+    def _fmt(r):
+        return (f"{r.get('total_return_pct', 0):+.2f}% | "
+                f"Sharpe {r.get('sharpe_ratio', 0):.4f} | "
+                f"MaxDD {r.get('max_drawdown_pct', 0):.2f}%")
+
+    click.echo(f"\n  [回測對比]")
+    click.echo(f"    多因子   : {_fmt(r_mf)}")
+    click.echo(f"    Buy&Hold : {_fmt(r_bh)}")
+    click.echo(f"\n  回測報告已儲存至 {REPORT_DIR}")
+
+    # [3/3] 產出預測紀錄 (供兩週後驗證)
+    click.echo("\n[3/3] 產出預測紀錄 (供兩週後驗證)...")
+    record = _build_prediction_record(model, valid_sids, end, workers)
+    if record is None:
+        click.echo("  預測紀錄產出失敗 (評分為空)")
+    else:
+        import json
+        record_path = REPORT_DIR / f"prediction_record_{end.replace('-', '')}.json"
+        with open(record_path, "w", encoding="utf-8") as f:
+            json.dump(record, f, ensure_ascii=False, indent=2)
+        buys = sum(1 for s in record["stocks"] if s["signal"] == "BUY")
+        sells = sum(1 for s in record["stocks"] if s["signal"] == "SELL")
+        holds = sum(1 for s in record["stocks"] if s["signal"] == "HOLD")
+        click.echo(f"  預測紀錄已儲存至 {record_path}")
+        click.echo(f"  訊號分佈: BUY={buys} / HOLD={holds} / SELL={sells}")
+        click.echo(f"  驗證日: {record['validation_date']}")
+        click.echo(f"  兩週後請執行: python src/validate_prediction.py --record {record_path}")
     click.echo(f"{'='*65}")
 
 

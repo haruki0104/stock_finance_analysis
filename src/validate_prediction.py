@@ -79,6 +79,18 @@ def validate_record(record_path: str) -> dict:
         click.echo(f"  {sid:6s} 預測:{expected:4s} 實際:{actual:4s} | "
                    f"{pred_close:>8.1f} → {val_close:>8.1f} ({change_pct:+.2f}%) {status}")
 
+        # Fill the details list (previously a bug: results was never populated)
+        results.append({
+            "stock_id": sid,
+            "expected_direction": expected,
+            "actual_direction": actual,
+            "pred_close": pred_close,
+            "val_close": val_close,
+            "change_pct": round(change_pct, 2),
+            "signal": signal,
+            "correct": is_correct,
+        })
+
     accuracy = correct / total * 100 if total > 0 else 0
     click.echo(f"\n  準確率: {correct}/{total} = {accuracy:.1f}%")
 
