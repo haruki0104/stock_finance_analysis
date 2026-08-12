@@ -10,6 +10,7 @@ from loguru import logger
 from src.config import CACHE_EXPIRE_DAYS
 from src.data.cache_manager import get_cached, set_cache
 from src.data.finmind_client import FinMindClient
+from src.data.stock_universe import fallback_stocks as _fallback_stocks
 
 
 HEADERS = {"User-Agent": "Mozilla/5.0"}
@@ -190,19 +191,3 @@ class FreeDataClient:
 
     def stock_daily_adj(self, stock_id: str, start_date: str, end_date: str) -> pd.DataFrame:
         return self._fm.stock_daily_adj(stock_id, start_date, end_date)
-
-
-def _fallback_stocks() -> pd.DataFrame:
-    stocks = [
-        ("2330", "台積電", "半導體"),
-        ("2317", "鴻海", "其他電子"),
-        ("2454", "聯發科", "半導體"),
-        ("2412", "中華電", "通信網路"),
-        ("2881", "富邦金", "金融"),
-        ("2882", "國泰金", "金融"),
-        ("2308", "台達電", "電機"),
-        ("2382", "廣達", "電腦週邊"),
-        ("1301", "台塑", "塑膠"),
-        ("1303", "南亞", "塑膠"),
-    ]
-    return pd.DataFrame(stocks, columns=["stock_id", "stock_name", "industry_category"])

@@ -1,5 +1,4 @@
 import pandas as pd
-import numpy as np
 from loguru import logger
 
 from src.config import TOP_N_STOCKS
@@ -25,11 +24,3 @@ def generate_signals(scores_df: pd.DataFrame, prev_holdings: list[str] = None) -
 
     logger.info(f"Generated {len(top_n)} BUY signals, {len(prev_holdings or []) - len(top_n)} SELL signals")
     return scores_df
-
-
-def filter_high_conviction(scores_df: pd.DataFrame,
-                           min_total_score: float = 0.6) -> pd.DataFrame:
-    return scores_df[
-        (scores_df["total_score"] >= min_total_score)
-        & (scores_df["signal"] == "BUY")
-    ].copy()

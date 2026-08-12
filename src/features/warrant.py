@@ -1,6 +1,4 @@
 import pandas as pd
-import numpy as np
-from loguru import logger
 
 
 def calc_warrant_score(stock_id: str, warrant_df: pd.DataFrame) -> float:
