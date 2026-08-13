@@ -128,45 +128,78 @@ docker run --rm -e FINMIND_TOKEN=your_token_here -v $(pwd)/data:/app/data \
 
 ## 5. Docker Compose 長期服務
 
-`docker-compose.yml` 預設啟動兩個服務：
+`docker-compose.yml` 預設啟動兩個長駐服務 + 五個一次性任務服務。所有服務共用同一個建置映像檔 `stock-analysis:latest`。
+
+### 5.1 建置映像檔
 
 ```bash
-# 建置並背景啟動
-docker-compose up -d
+# 建置所有服務的映像檔（共用同一個 image）
+docker compose build
 
-# 查看日誌
-docker-compose logs -f
-
-# 停止
-docker-compose down
+# 或只建置單一服務（會觸發映像檔建置）
+docker compose build dashboard
 ```
 
-### 服務說明
+### 5.2 長駐服務
 
-| 服務 | 指令 | 說明 | Port |
-|---|---|---|---|
-| `dashboard` | `dashboard` | Streamlit 互動式儀表板 | `8501:8501` |
-| `scheduler` | `schedule --daemon` | 每日 18:30 自動更新價量與 PER/PBR（周一至周五） | — |
+```bash
+# 啟動 dashboard + scheduler
+docker compose up -d
+
+# 查看日誌
+docker compose logs -f
+
+# 停止
+docker compose down
+```
+
+| 服務 | 指令 | 說明 | Port | restart |
+|---|---|---|---|---|
+| `dashboard` | `dashboard` | Streamlit 互動式儀表板 | `8501:8501` | always |
+| `scheduler` | `schedule --daemon` | 每日 18:30 自動更新價量與 PER/PBR（周一至周五） | — | always |
 
 啟動後於瀏覽器訪問 `http://localhost:8501` 啟用儀表板。
 
-### 自訂 compose
+### 5.3 一次性任務（`docker compose run --rm <service>`）
 
-若要新增其他常駐服務（例如定期跑 `backtest-etf`），可仿照既有服務在 `docker-compose.yml` 新增：
+這些服務 `restart: "no"`，執行完即結束。`--rm` 確保容器退出後自動清理。
 
-```yaml
-  etf-backtest:
-    build: .
-    container_name: stock-analysis-etf
-    command: backtest-etf --days 90
-    volumes:
-      - ./data:/app/data
-      - ./reports:/app/reports
-    environment:
-      - FINMIND_TOKEN=${FINMIND_TOKEN:-}
-    networks:
-      - stock-network
-    restart: "no"
+```bash
+# 0050 回測 + 預測紀錄產出
+docker compose run --rm backtest-etf
+
+# 0050 成份股多因子評分分析
+docker compose run --rm analyze-etf
+
+# 因子 Rank IC 分析 + 權重優化
+docker compose run --rm optimize
+
+# 訓練短期預測模型 (LightGBM，需掛載 models/)
+docker compose run --rm train-model
+
+# 預測驗證（兩週後執行）
+docker compose run --rm validate --record reports/prediction_record_YYYYMMDD.json
+```
+
+| 服務 | 預設指令 | 掛載 | 說明 |
+|---|---|---|---|
+| `backtest-etf` | `backtest-etf --days 90` | data, reports | 0050 回測 + 預測紀錄 |
+| `analyze-etf` | `analyze-etf --days 90 --top-n 15` | data, reports | 0050 評分 + PER 合理價位 |
+| `optimize` | `optimize --days 28 --max-stocks 25` | data, reports | Rank IC + 權重優化 |
+| `train-model` | `train-model --max-stocks 100 --years 2 --force` | data, models | LightGBM 模型訓練 |
+| `validate` | `python src/validate_prediction.py --help` | data, reports | 預測驗證（需傳 `--record`） |
+
+> 一次性服務的指令可在 `docker compose run` 後覆寫，例如：
+> `docker compose run --rm backtest-etf backtest-etf --days 60 --top-n 5`
+
+### 5.4 全域選項與市場切換
+
+```bash
+# 一次性服務也可切換市場
+docker compose run --rm analyze-etf --market US analyze AAPL
+
+# 覆寫指令
+docker compose run --rm backtest-etf analyze 2330
 ```
 
 ## 6. 互動式選單

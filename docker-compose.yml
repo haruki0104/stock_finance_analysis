@@ -1,30 +1,170 @@
 services:
+  # ─────────────────────────────────────────────────────────────
+  # 共用建置設定（所有服務繼承此 base）
+  # ─────────────────────────────────────────────────────────────
+  base:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: stock-analysis:latest
+    environment:
+      - PYTHONUNBUFFERED=1
+      - PYTHONPATH=/app
+      - FINMIND_TOKEN=${FINMIND_TOKEN:-}
+    volumes:
+      - ./data:/app/data
+      - ./reports:/app/reports
+      - ./models:/app/models
+
+  # ─────────────────────────────────────────────────────────────
+  # 長駐服務
+  # ─────────────────────────────────────────────────────────────
+
+  # Streamlit 互動式儀表板 (http://localhost:8501)
   dashboard:
-    build: .
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: stock-analysis:latest
     container_name: stock-analysis-dashboard
     command: dashboard
     ports:
       - "8501:8501"
+    environment:
+      - PYTHONUNBUFFERED=1
+      - PYTHONPATH=/app
+      - FINMIND_TOKEN=${FINMIND_TOKEN:-}
     volumes:
       - ./data:/app/data
       - ./reports:/app/reports
-    environment:
-      - FINMIND_TOKEN=${FINMIND_TOKEN:-}
+      - ./models:/app/models
     networks:
       - stock-network
     restart: always
 
+  # 每日 18:30 自動更新價量與 PER/PBR (周一至周五)
   scheduler:
-    build: .
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: stock-analysis:latest
     container_name: stock-analysis-scheduler
     command: schedule --daemon
+    environment:
+      - PYTHONUNBUFFERED=1
+      - PYTHONPATH=/app
+      - FINMIND_TOKEN=${FINMIND_TOKEN:-}
     volumes:
       - ./data:/app/data
-    environment:
-      - FINMIND_TOKEN=${FINMIND_TOKEN:-}
+      - ./reports:/app/reports
     networks:
       - stock-network
     restart: always
+
+  # ─────────────────────────────────────────────────────────────
+  # 一次性任務 (docker compose run --rm <service>)
+  # ─────────────────────────────────────────────────────────────
+
+  # 0050 成份股回測 + 預測紀錄產出
+  #   docker compose run --rm backtest-etf
+  backtest-etf:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: stock-analysis:latest
+    container_name: stock-analysis-backtest-etf
+    command: backtest-etf --days 90
+    environment:
+      - PYTHONUNBUFFERED=1
+      - PYTHONPATH=/app
+      - FINMIND_TOKEN=${FINMIND_TOKEN:-}
+    volumes:
+      - ./data:/app/data
+      - ./reports:/app/reports
+    networks:
+      - stock-network
+    restart: "no"
+
+  # 0050 成份股多因子評分分析
+  #   docker compose run --rm analyze-etf
+  analyze-etf:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: stock-analysis:latest
+    container_name: stock-analysis-analyze-etf
+    command: analyze-etf --days 90 --top-n 15
+    environment:
+      - PYTHONUNBUFFERED=1
+      - PYTHONPATH=/app
+      - FINMIND_TOKEN=${FINMIND_TOKEN:-}
+    volumes:
+      - ./data:/app/data
+      - ./reports:/app/reports
+    networks:
+      - stock-network
+    restart: "no"
+
+  # 回測優化 (因子 Rank IC 分析 + 權重優化)
+  #   docker compose run --rm optimize
+  optimize:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: stock-analysis:latest
+    container_name: stock-analysis-optimize
+    command: optimize --days 28 --max-stocks 25
+    environment:
+      - PYTHONUNBUFFERED=1
+      - PYTHONPATH=/app
+      - FINMIND_TOKEN=${FINMIND_TOKEN:-}
+    volumes:
+      - ./data:/app/data
+      - ./reports:/app/reports
+    networks:
+      - stock-network
+    restart: "no"
+
+  # 訓練短期預測模型 (LightGBM)
+  #   docker compose run --rm train-model
+  train-model:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: stock-analysis:latest
+    container_name: stock-analysis-train-model
+    command: train-model --max-stocks 100 --years 2 --force
+    environment:
+      - PYTHONUNBUFFERED=1
+      - PYTHONPATH=/app
+      - FINMIND_TOKEN=${FINMIND_TOKEN:-}
+    volumes:
+      - ./data:/app/data
+      - ./models:/app/models
+    networks:
+      - stock-network
+    restart: "no"
+
+  # 預測驗證 (兩週後執行)
+  #   docker compose run --rm validate --record reports/prediction_record_YYYYMMDD.json
+  validate:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: stock-analysis:latest
+    container_name: stock-analysis-validate
+    entrypoint: ["python", "src/validate_prediction.py"]
+    command: ["--help"]
+    environment:
+      - PYTHONUNBUFFERED=1
+      - PYTHONPATH=/app
+      - FINMIND_TOKEN=${FINMIND_TOKEN:-}
+    volumes:
+      - ./data:/app/data
+      - ./reports:/app/reports
+    networks:
+      - stock-network
+    restart: "no"
 
 networks:
   stock-network:
