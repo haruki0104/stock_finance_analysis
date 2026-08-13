@@ -63,9 +63,29 @@ pip install -r requirements.txt
 python3 src/main.py
 ```
 
+### 市場選擇
+
+所有指令皆支援 `--market` 全域選項切換市場（預設 `TW`）：
+
+```bash
+# 台股（預設，資料源：TWSE OpenAPI + FinMind）
+python3 src/main.py --market TW analyze 2330
+
+# 美股（資料源：yfinance）
+python3 src/main.py --market US analyze AAPL
+
+# 日股（yfinance，自動加上 .T 後綴）
+python3 src/main.py --market JP analyze 7203
+```
+
+> ⚠️ US/JP 市場價提供股價技術面評分；基本面/籌碼面/權證/情緒因子因資料源差異會回退為 0.5（中性）。
+
 ### CLI 常用指令
 
 ```bash
+# 顯示版本
+python3 src/main.py version
+
 # 檢查 API 連線
 python3 src/main.py check-api
 
@@ -83,11 +103,20 @@ python3 src/main.py backtest --start 2023-01-01 --end 2026-01-01 --strategy buyh
 # 回測優化：自動分析因子 Rank IC 並調整權重
 python3 src/main.py optimize --days 28 --max-stocks 25
 
-# 0050 成份股多因子分析
+# 0050 成份股多因子分析（評分 + PER 合理價位 + 訊號）
 python3 src/main.py analyze-etf --days 90 --top-n 15 --output reports/etf0050_analysis.csv
 
+# 0050 回測 + 預測紀錄產出（多因子 vs Buy&Hold，並自動寫出 prediction_record）
+python3 src/main.py backtest-etf --days 90
+
+# 短期預測模型訓練（LightGBM，首次使用前需先訓練）
+python3 src/main.py train-model --max-stocks 100 --years 2
+
+# 本週買賣建議（依短期模型預測，需先 train-model）
+python3 src/main.py weekly-signal --top-n 5
+
 # 預測驗證（兩週後執行）
-python3 src/validate_prediction.py --record reports/prediction_record_20260803.json
+python3 src/validate_prediction.py --record reports/prediction_record_YYYYMMDD.json
 
 # 執行每日更新
 python3 src/main.py schedule
@@ -101,6 +130,26 @@ python3 src/main.py clear
 # 查看權重
 python3 src/main.py weights
 ```
+
+### 0050 回測與預測流程
+
+`backtest-etf` 是 0050 專屬的一鍵流程，會依序執行：
+
+1. **多因子策略回測**：對 50 檔 0050 成份股跑 `MultiFactorBacktestStrategy`（每週五再平衡）
+2. **Buy&Hold 基準回測**：同窗口買入持有作對照
+3. **預測紀錄產出**：依當日評分排名，前 10 名為 BUY（預期 `up`）、後 5% 為 SELL（預期 `down`），寫入 `reports/prediction_record_<日期>.json`
+
+兩週後執行 `validate_prediction.py` 比對實際股價方向，若準確率 ≥ 80% 建議更新模型權重至 `src/config.py`。
+
+```bash
+# Step 1: 跑 0050 回測並產出預測紀錄
+python3 src/main.py backtest-etf --days 90
+
+# Step 2: 兩週後驗證
+python3 src/validate_prediction.py --record reports/prediction_record_<日期>.json
+```
+
+Docker 環境的使用方式詳見 [DOCKER.md](DOCKER.md)。
 
 ---
 
