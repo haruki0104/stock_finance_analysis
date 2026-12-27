@@ -2,6 +2,8 @@
 
 本專案支援使用 Docker 容器化部署，方便在不同環境中執行分析、回測與儀表板。
 
+研究和現股交易的功能邊界、使用步驟與風險檢查分別整理於 [研究與績效分析](docs/RESEARCH.md) 和 [現股交易操作](docs/TRADING.md)。Docker 適合研究和模擬交易；凱基正式交易請依交易文件在受控的本機環境執行，不要透過容器網路公開正式帳戶介面。
+
 ## 1. 映像檔建置
 
 專案採用**多階段建置**（`builder` + `runtime`），最終映像檔只含必要執行階依賴，體積較小：
@@ -55,21 +57,19 @@ docker run --rm -v $(pwd)/data:/app/data -v $(pwd)/reports:/app/reports \
     stock-analysis optimize --days 28 --max-stocks 25
 ```
 
-### 2.3 全球市場（TW / US / JP）
+### 2.3 市場選項與資料源
 
-CLI 支援 `--market` 全域選項切換市場（預設 `TW`）：
+`analyze`、`backtest`、`optimize`、`analyze-etf`、`backtest-etf`、`train-model`、`weekly-signal` 與 `schedule` 固定使用台股 `FreeDataClient`。`--market US` 或 `--market JP` 不會把這些指令切到 yfinance，也不會自動把日股代號加上 `.T`。`analyze` 只在 `--market TW` 時先做上市櫃名錄檢查。
 
 ```bash
-# 分析美股個股（使用 yfinance）
-docker run --rm -v $(pwd)/data:/app/data \
-    stock-analysis --market US analyze AAPL
-
-# 分析日股個股（yfinance，自動加上 .T 後綴）
-docker run --rm -v $(pwd)/data:/app/data \
-    stock-analysis --market JP analyze 7203
+# 台股個股分析
+docker run --rm -v $(pwd)/data:/app/data -v $(pwd)/reports:/app/reports \
+    stock-analysis analyze 2330
 ```
 
-> **注意**：US/JP 市場價提供股價技術面評分；基本面/籌碼面/權證/情緒因子因資料源差異會回退為 0.5（中性）。
+`score` 和 `check-api` 會拿到所選市場的 client。`score --market US` 或 `JP` 在列出股票池時會失敗，因為這兩個 client 只有 `stock_price`，沒有 `all_stock_info`。不要把它當成美股或日股評分指令。
+
+美股與日股評分只在圖形介面「多因子分析」頁。該頁用 yfinance 取價，日股代號加上 `.T`；基本面、籌碼、權證與情緒沒有對應資料，維持中性 0.5。
 
 ### 2.4 短期預測模型（LightGBM）
 
@@ -85,13 +85,20 @@ docker run --rm -v $(pwd)/data:/app/data -v $(pwd)/models:/app/models \
 
 ### 2.5 預測驗證（兩週後執行）
 
-`backtest-etf` 會自動產出 `reports/prediction_record_<日期>.json`。兩週後執行驗證：
+`backtest-etf` 會自動產出 `reports/prediction_record_<日期>.json`。兩週後執行驗證。映像檔的 `ENTRYPOINT` 固定是 `python src/main.py`，後面不能再接 `python src/validate_prediction.py`。請覆寫 entrypoint，或使用已覆寫 entrypoint 的 compose 服務：
 
 ```bash
-docker run --rm -v $(pwd)/data:/app/data -v $(pwd)/reports:/app/reports \
-    stock-analysis python src/validate_prediction.py \
+# docker run：必須覆寫 entrypoint
+docker run --rm --entrypoint python \
+    -v $(pwd)/data:/app/data -v $(pwd)/reports:/app/reports \
+    stock-analysis src/validate_prediction.py \
     --record reports/prediction_record_YYYYMMDD.json
+
+# 或使用 compose 的 validate 服務（entrypoint 已是 validate_prediction.py）
+docker compose run --rm validate --record reports/prediction_record_YYYYMMDD.json
 ```
+
+`YYYYMMDD` 要換成 `backtest-etf` 實際寫出的檔名日期，不是字面字串。
 
 > 若準確率 ≥ 80%，建議將模型權重更新至 `src/config.py`。
 
@@ -155,10 +162,12 @@ docker compose down
 
 | 服務 | 指令 | 說明 | Port | restart |
 |---|---|---|---|---|
-| `dashboard` | `dashboard` | Streamlit 互動式儀表板 | `8501:8501` | always |
+| `dashboard` | `dashboard --bind 0.0.0.0` | Streamlit 互動式儀表板。容器內必須綁 `0.0.0.0`，否則主機轉發進不來 | 僅本機 `127.0.0.1:8501:8501` | always |
 | `scheduler` | `schedule --daemon` | 每日 18:30 自動更新價量與 PER/PBR（周一至周五） | — | always |
 
-啟動後於瀏覽器訪問 `http://localhost:8501` 啟用儀表板。
+本機 CLI 的 `dashboard` 預設 `--bind 127.0.0.1`。容器裡若沿用這個預設，程序只聽容器自己的 loopback，`ports` 轉發不會通。`docker-compose.yml` 因此把容器綁在 `0.0.0.0`，但主機端只發布 `127.0.0.1:8501`，其他機器仍連不到。啟動後開啟 `http://127.0.0.1:8501`。
+
+不要把連接埠改成 `0.0.0.0:8501:8501`，也不要在這個容器裡登入凱基正式帳戶。正式交易請在本機直接執行，並維持 `--bind 127.0.0.1`。
 
 ### 5.3 一次性任務（`docker compose run --rm <service>`）
 
@@ -187,18 +196,17 @@ docker compose run --rm validate --record reports/prediction_record_YYYYMMDD.jso
 | `analyze-etf` | `analyze-etf --days 90 --top-n 15` | data, reports | 0050 評分 + PER 合理價位 |
 | `optimize` | `optimize --days 28 --max-stocks 25` | data, reports | Rank IC + 權重優化 |
 | `train-model` | `train-model --max-stocks 100 --years 2 --force` | data, models | LightGBM 模型訓練 |
-| `validate` | `python src/validate_prediction.py --help` | data, reports | 預測驗證（需傳 `--record`） |
+| `validate` | entrypoint 為 `python src/validate_prediction.py`，預設參數 `--help` | data, reports | 預測驗證（需傳 `--record`；不要再加一層 `python`） |
 
 > 一次性服務的指令可在 `docker compose run` 後覆寫，例如：
 > `docker compose run --rm backtest-etf backtest-etf --days 60 --top-n 5`
 
-### 5.4 全域選項與市場切換
+### 5.4 覆寫一次性服務指令
+
+除了 `validate` 已把 entrypoint 改成 `python src/validate_prediction.py`，其餘一次性服務的 entrypoint 仍是 `python src/main.py`。`docker compose run` 後面的參數會取代該服務的預設 command，不能用來把 `analyze` 切到美股或日股。
 
 ```bash
-# 一次性服務也可切換市場
-docker compose run --rm analyze-etf --market US analyze AAPL
-
-# 覆寫指令
+# 覆寫成台股個股分析
 docker compose run --rm backtest-etf analyze 2330
 ```
 
@@ -211,7 +219,9 @@ docker run --rm -it -v $(pwd)/data:/app/data -v $(pwd)/reports:/app/reports \
     stock-analysis menu
 ```
 
-選單涵蓋：check-api / analyze / score / backtest / dashboard / schedule / weights / train-model / weekly-signal / clear。
+主選單涵蓋研究指令及 `T` 現股交易入口。容器內建議只使用研究和本機模擬交易；交易環境選擇、下單前檢查與凱基正式環境限制請看 [docs/TRADING.md](docs/TRADING.md)。
+
+研究和交易說明已拆開維護。研究用法請看 [docs/RESEARCH.md](docs/RESEARCH.md)。
 
 ## 7. 注意事項
 
@@ -220,5 +230,5 @@ docker run --rm -it -v $(pwd)/data:/app/data -v $(pwd)/reports:/app/reports \
 - **映像檔體積**：多階段建置剝離了 `build-essential` 等編譯工具，runtime 映像檔只含執行期依賴。
 - **資料源**：
   - **TW**：TWSE OpenAPI（PER/PBR/殖利率，免 Token）+ FinMind（股價/營收/法人/融資/股利，匿名或 Token）+ twstock（備用）
-  - **US/JP**：yfinance
+  - **US/JP**：只有圖形介面「多因子分析」用 yfinance 取價。CLI `analyze` 不會切換到這組來源；`score --market US` 或 `JP` 會在列出股票池時失敗。
 - **模型檔**：`models/short_term_model.txt` 由 `train-model` 產出，需掛載 `/app/models` 才能在容器間共用。`.gitignore` 預設忽略 `models/`。

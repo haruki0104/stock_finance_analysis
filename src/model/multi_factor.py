@@ -20,6 +20,14 @@ def safe_fetch(fn, *args, **kwargs):
         return pd.DataFrame()
 
 
+def latest_data_date(frame, end_date):
+    if "date" not in frame:
+        return None
+    dates = pd.to_datetime(frame["date"], errors="coerce")
+    latest = dates[dates <= pd.Timestamp(end_date)].max()
+    return latest.date().isoformat() if pd.notna(latest) else None
+
+
 class MultiFactorModel:
     def __init__(self, client, weights=None):
         self.client = client
@@ -37,6 +45,7 @@ class MultiFactorModel:
             institutional = 0.5
             warrant_s = 0.5
             sentiment = 0.5
+            factor_dates = {}
             
             # Only compute if supported by client (TaiwanMarketClient)
             if hasattr(self.client, 'month_revenue'):
@@ -44,10 +53,13 @@ class MultiFactorModel:
                 per = safe_fetch(self.client.per_pbr, stock_id, start_date, end_date)
                 dividend = safe_fetch(self.client.dividend, stock_id, start_date, end_date)
                 fundamental = calc_fundamental_score(stock_id, price, revenue, per, dividend)
+                factor_dates["revenue"] = latest_data_date(revenue, end_date)
+                factor_dates["per"] = latest_data_date(per, end_date)
                 
             if hasattr(self.client, 'institutional_investors'):
                 inst = safe_fetch(self.client.institutional_investors, stock_id, start_date, end_date)
                 institutional = calc_institutional_score(stock_id, inst)
+                factor_dates["institutional"] = latest_data_date(inst, end_date)
                 
             technical = calc_technical_score(stock_id, price)
             
@@ -77,6 +89,10 @@ class MultiFactorModel:
                 "warrant": round(warrant_s, 4),
                 "sentiment": round(sentiment, 4),
                 "close_price": round(price["Close"].iloc[-1], 2) if "Close" in price.columns else 0,
+                "price_date": pd.Timestamp(
+                    price["date"].iloc[-1] if "date" in price else price.index[-1]
+                ).date().isoformat(),
+                "factor_dates": factor_dates,
             }
         except Exception as e:
             logger.debug(f"Failed to score {stock_id}: {e}")

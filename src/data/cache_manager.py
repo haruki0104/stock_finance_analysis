@@ -54,7 +54,7 @@ def get_cached(
     conn.close()
     if row and row[0]:
         try:
-            return pd.read_json(StringIO(row[0]), orient="split")
+            return pd.read_json(StringIO(row[0]), orient="split", dtype={"stock_id": str})
         except Exception as e:
             logger.warning(f"Cache deserialize error: {e}")
     return None
