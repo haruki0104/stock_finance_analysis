@@ -82,9 +82,10 @@ class OddLot(Enum):
 class Status(Enum):
     PartFilled = 2
     Filled = 3
+    Submitted = 4
 
 
-def test_kgi_funds_positions_and_cash_order_translation():
+def test_kgi_funds_positions_and_cash_order_translation(monkeypatch):
     inventory = pd.DataFrame([{
         "Account": "0012345", "BrokerID": "9228", "CURRENCY": "TWD", "Symbol": "2330",
         "NETQTY0": "2000", "R_QTY0": "2000", "O_MATQTY0": "0",
@@ -142,3 +143,19 @@ def test_kgi_funds_positions_and_cash_order_translation():
     adapter.mode = "live"
     adapter.api.Order.get_trades = lambda all: {"late-buy": filled_buy}
     assert adapter.snapshot().available_cash == 80
+
+    filled_buy.order_status.status = Status.Submitted
+    filled_buy.order_status.deals = []
+    filled_buy.order_status.modified_quantity = 8
+    normalize = adapter._normalize
+
+    def fill_during_snapshot(frozen_trade):
+        filled_buy.order_status.deals.append(SimpleNamespace(quantity=8, price=100))
+        filled_buy.order_status.modified_quantity = 0
+        filled_buy.order_status.status = Status.Filled
+        return normalize(frozen_trade)
+
+    monkeypatch.setattr(adapter, "_normalize", fill_during_snapshot)
+    in_flight = adapter.snapshot()
+    assert in_flight.orders[0].status == "open"
+    assert in_flight.available_cash == 80

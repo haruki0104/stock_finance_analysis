@@ -6,7 +6,7 @@ import pandas as pd
 
 from src.analysis.etf0050 import get_reasonable_per
 from src.analysis.performance import twse_benchmark
-from src.config import MAX_POSITION_PCT
+from src.config import MAX_POSITION_PCT, SHARE_LOT_SIZE
 from src.model.multi_factor import MultiFactorModel
 from src.trading.core import OrderDraft, TAIPEI, TradeError, money
 
@@ -95,8 +95,15 @@ def portfolio_signals(client, account, watchlist, allow_drafts=False, now=None, 
                 quantity = min(sellable, max(1, held - int(held * MAX_POSITION_PCT / weight)))
             if signal == "BUY_CANDIDATE":
                 quantity = 1
-            if quantity >= 1000:
-                quantity = (quantity // 1000) * 1000
+            else:
+                desired = quantity
+                if quantity >= SHARE_LOT_SIZE:
+                    quantity = min(quantity, account.sellable(symbol, quantity))
+                    quantity = quantity // SHARE_LOT_SIZE * SHARE_LOT_SIZE
+                if quantity < SHARE_LOT_SIZE:
+                    quantity = min(desired, SHARE_LOT_SIZE - 1, account.sellable(symbol, 1))
+                if 0 < quantity < desired:
+                    reason += "，草稿僅涵蓋本筆可賣股數"
             if quantity > 0:
                 try:
                     draft = asdict(OrderDraft(symbol, "buy" if signal == "BUY_CANDIDATE" else "sell",

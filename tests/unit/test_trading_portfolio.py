@@ -239,3 +239,10 @@ def test_portfolio_requires_current_factors_and_can_use_verified_equity(monkeypa
     assert current["signal"] == "REDUCE"
     assert current["weight_pct_estimate"] == 50
     assert current["draft"]["shares"] == 6
+
+    lot_limits = Position(1600, 1600, broker_sell_limit=1600,
+                          broker_odd_sell_limit=600, broker_round_sell_limit=1000)
+    holdings = Account(None, {"2330": lot_limits}, [])
+    adjusted = portfolio_signals(client, holdings, [], True, now, {day.date(): money(400_000)})[0]
+    assert adjusted["signal"] == "REDUCE"
+    assert adjusted["draft"]["shares"] == 600

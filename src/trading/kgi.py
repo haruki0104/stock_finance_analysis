@@ -1,8 +1,10 @@
 """KGI SuperPy adapter for Taiwan cash-equity orders."""
 from decimal import Decimal
+from copy import copy
 from hashlib import sha256
 import os
 from time import monotonic, sleep
+from types import SimpleNamespace
 
 from src.config import SHARE_LOT_SIZE
 from src.trading.core import Account, OPEN, Order, OrderDraft, Position, TradeError, fees_for_gross, money
@@ -38,6 +40,14 @@ def _inventory_lot(row, suffix):
     prior = max(0, int(_amount(row[f"R_QTY{suffix}"]) - _amount(row[f"O_MATQTY{suffix}"])))
     available = max(0, int(min(_amount(row[f"SALEQTY{suffix}"]), _amount(row[f"AORDQTY{suffix}"]))))
     return held, min(held, prior), min(held, prior, available)
+
+
+def _trade_snapshot(raw):
+    # The SDK mutates Trade objects from its callback thread. Capture a single view for the ledger.
+    order, status = copy(raw.order), copy(raw.order_status)
+    status.deals = tuple(copy(deal) for deal in status.deals)
+    operations = tuple(copy(operation) for operation in getattr(raw, "operations", ()))
+    return SimpleNamespace(order=order, order_status=status, operations=operations)
 
 
 class KGIBroker:
@@ -170,12 +180,15 @@ class KGIBroker:
             positions = self._positions()
             cash = self._cash()
             orders = []
-            for raw in self._trades().values():
+            for live_trade in self._trades().values():
+                raw = _trade_snapshot(live_trade)
+                buy_shares = 0
                 if raw.order.action.name == "Buy" and cash is not None:
-                    deals = tuple(raw.order_status.deals)
+                    deals = raw.order_status.deals
                     if getattr(raw.order_status.status, "name", "") in {"Filled", "PartFilled"} and not deals:
                         cash = None
                     elif deals:
+                        buy_shares = sum(_shares(deal.quantity) * self._lot(raw.order) for deal in deals)
                         gross = sum(_shares(deal.quantity) * self._lot(raw.order) * _amount(deal.price)
                                     for deal in deals)
                         # Settlement data may predate these executions. Reserve them even if counted there.
@@ -191,6 +204,8 @@ class KGIBroker:
                             position = positions[raw.order.symbol]
                             positions[raw.order.symbol] = Position(position.shares, 0, position.mark)
                     continue
+                if order.draft.side == "buy" and order.filled_shares > buy_shares:
+                    cash = None
                 orders.append(order)
             return Account(cash, positions, orders)
         except TradeError:
