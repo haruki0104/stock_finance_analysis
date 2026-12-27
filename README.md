@@ -153,7 +153,7 @@ Docker 環境的使用方式詳見 [DOCKER.md](DOCKER.md)。
 
 ## 現股交易與投資組合
 
-使用 `python src/main.py dashboard` 開啟本機網頁。選「現股交易」可用代號或名稱找股票、預覽委託、確認送單，並在右側查看庫存、委託和成交。選「多因子分析」可切換到原有分析頁。終端使用 `python src/main.py trade menu`，也可從主選單按 `T` 進入買賣及帳務選單。
+使用 `python src/main.py dashboard` 開啟本機網頁。選「現股交易」可用代號或名稱找股票、預覽委託、確認送單，並在右側查看庫存、委託和成交。選「多因子分析」可切換到原有分析頁。終端使用 `python src/main.py trade menu`，也可從主選單按 `T` 進入買賣及帳務選單。正式交易網頁需由本機位址直接啟動，Docker 儀表板可用於模擬和分析。
 
 下單和預覽共用證交所與櫃買中心的證券名錄驗證，會顯示核對到的股票名稱與市場。首版交易範圍為上市櫃四碼普通股與純數字 ETF。像 `2001` 這類名錄查無的代號會在第一階段擋下，合法代號仍須通過券商當日的交易條件。[證交所上市證券名錄](https://isin.twse.com.tw/isin/C_public.jsp?strMode=2) · [上櫃證券名錄](https://isin.twse.com.tw/isin/C_public.jsp?strMode=4)
 
@@ -184,7 +184,7 @@ python src/main.py portfolio backtest data/history --start 2020-01-02 --end 2025
   --out-of-sample 2024-01-02 --max-drawdown 20 --output reports/portfolio_backtest.json
 ```
 
-每日排程依台北時間於平日收盤後更新持倉報告。加上 `--portfolio-broker kgi-live` 可查閱凱基現股持倉。分析使用最近可核對的收盤價，草稿需另在交易介面確認送出。第二階段檢查行情日期、資料缺漏和回測品質，並用實際帳戶報酬和樣本外回測追蹤多年年化淨總報酬 10%～20% 的目標。
+每日排程依台北時間於平日收盤後更新持倉報告。加上 `--portfolio-broker kgi-live` 可查閱凱基現股持倉。使用 `portfolio signals --valuations data/valuations.csv` 或排程的 `--portfolio-valuations data/valuations.csv` 提供正式帳戶的每日淨值，系統以與行情同一收盤日的淨值判斷持倉占比和是否超出上限。分析草稿需另在交易介面確認送出。第二階段檢查行情日期、資料缺漏和回測品質，並用實際帳戶報酬和樣本外回測追蹤多年年化淨總報酬 10%～20% 的目標。
 
 | 輸入 | 欄位與規則 |
 | --- | --- |

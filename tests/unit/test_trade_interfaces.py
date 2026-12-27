@@ -81,6 +81,7 @@ class OddLot(Enum):
 
 class Status(Enum):
     PartFilled = 2
+    Filled = 3
 
 
 def test_kgi_funds_positions_and_cash_order_translation():
@@ -130,3 +131,14 @@ def test_kgi_funds_positions_and_cash_order_translation():
     regular_order = adapter.prepare(OrderDraft("2330", "buy", 2000, money(100)), "beta")
     assert (odd_order["qty"], odd_order["odd_lot"], odd_order["order_cond"]) == (10, OddLot.Odd, 0)
     assert (regular_order["qty"], regular_order["odd_lot"], regular_order["name"]) == (2, OddLot.Common, "beta")
+
+    # The settlements query can finish before this broker fill is reflected in it.
+    filled_buy = SimpleNamespace(
+        order=SimpleNamespace(order_id="late-buy", action=Action.Buy, symbol="2330",
+                              odd_lot=OddLot.Odd, quantity=8, price=100),
+        order_status=SimpleNamespace(status=Status.Filled, deals=[SimpleNamespace(quantity=8, price=100)],
+                                     modified_quantity=0, modified_price=100),
+    )
+    adapter.mode = "live"
+    adapter.api.Order.get_trades = lambda all: {"late-buy": filled_buy}
+    assert adapter.snapshot().available_cash == 80

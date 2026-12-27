@@ -1,4 +1,5 @@
-from datetime import datetime
+from dataclasses import replace
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 import json
 
@@ -11,8 +12,9 @@ from src.analysis.portfolio import portfolio_signals
 from src.backtest.point_in_time import replay
 from src.config import SCORE_WEIGHTS
 from src.main import cli
-from src.trading.core import Account, Order, OrderDraft, TAIPEI, TradeError, TradingService, money
+from src.trading.core import Account, Order, OrderDraft, Position, TAIPEI, TradeError, TradingService, money
 from src.trading.instruments import Instrument, InstrumentError
+from src.trading.paper import PaperBroker
 from src.trading.shioaji import ShioajiBroker
 
 
@@ -59,7 +61,7 @@ def test_live_timeout_blocks_resend_until_broker_reports_original_order(tmp_path
         broker.calls.append(tag)
         if len(broker.calls) == 1:
             raise TimeoutError
-        return Order("broker2", tag, draft, "open")
+        return Order(f"broker{len(broker.calls)}", tag, draft, "open")
 
     broker.submit = send
     service = TradingService(broker, tmp_path / "journal.db", money(250))
@@ -68,9 +70,54 @@ def test_live_timeout_blocks_resend_until_broker_reports_original_order(tmp_path
     with pytest.raises(TradeError, match="尚未對帳"):
         service.submit(draft)
     assert len(broker.calls) == 1
-    broker.reports.append(Order("broker1", broker.calls[0], draft, "filled", 1))
-    assert service.submit(draft).id == "broker2"
-    assert service.unresolved() == []
+    broker.reports.append(Order("broker1", broker.calls[0], draft, "pending"))
+    with pytest.raises(TradeError, match="尚未對帳"):
+        service.submit(draft)
+    broker.reports[0] = replace(broker.reports[0], status="filled", filled_shares=1)
+    accepted = service.submit(draft)
+    assert accepted.id == "broker2"
+    with pytest.raises(TradeError, match="尚未對帳"):
+        service.submit(draft)
+    assert len(broker.calls) == 2
+    broker.reports.append(replace(accepted, status="filled", filled_shares=1))
+    assert service.submit(draft).id == "broker3"
+    assert [record["broker_id"] for record in service.unresolved()] == ["broker3"]
+
+
+def test_paper_day_order_expiry_and_incremental_commission(tmp_path, monkeypatch):
+    monkeypatch.setattr("src.trading.paper.trading_day", lambda: "2026-12-24")
+    broker = PaperBroker(tmp_path / "paper.db", initial_cash=220)
+    draft = OrderDraft("2330", "buy", 2, money(100))
+    first = broker.submit(draft, "first")
+    assert broker.fill(first.id, 1, money(100)).status == "partial"
+    assert broker.snapshot().available_cash == 0
+    assert broker.fill(first.id, 1, money(100)).status == "filled"
+    assert [entry["fees"] for entry in broker.fills()] == ["20", "0"]
+    sell = broker.submit(OrderDraft("2330", "sell", 2, money(100)), "second")
+    monkeypatch.setattr("src.trading.paper.trading_day", lambda: "2026-12-25")
+    state = broker.snapshot()
+    assert state.orders[-1].status == "expired"
+    assert state.sellable("2330") == 2
+    with pytest.raises(TradeError, match="已結束"):
+        broker.fill(sell.id, 1, money(100))
+
+
+def test_cancel_validates_trading_date_and_order_content(tmp_path, instrument_fixture):
+    broker = SimpleNamespace(mode="live", account_label="test", orders=[])
+    draft = OrderDraft("2330", "sell", 2, money(100))
+    broker.orders.append(Order("reusable", "original", draft, "open"))
+    broker.snapshot = lambda: Account(money(250), {}, broker.orders)
+    cancelled = []
+    broker.cancel = cancelled.append
+    service = TradingService(broker, tmp_path / "journal.db", money(250))
+    approval = service.preview_cancel("reusable")
+
+    with pytest.raises(TradeError, match="已過期"):
+        service.cancel(replace(approval, reviewed_at=approval.reviewed_at - timedelta(days=1)))
+    broker.orders[0] = replace(approval.order, tag="replacement")
+    with pytest.raises(TradeError, match="已變更"):
+        service.cancel(approval)
+    assert cancelled == []
 
 
 def test_sinopac_share_conversion_and_cash_only_order_parameters():
@@ -136,15 +183,59 @@ def test_replay_uses_factor_release_and_next_open_with_historical_membership():
     assert report["trading_cost_ntd"] > 0
 
 
+@pytest.mark.parametrize("kind,value", [("split", 2), ("exit", 0)])
+def test_replay_updates_pending_orders_on_corporate_actions(kind, value):
+    days = pd.bdate_range("2024-01-01", periods=14)
+    prices = pd.DataFrame([
+        (day, stock, close, close)
+        for day in days for stock, close in
+        (("2330", 50 if kind == "split" and day >= days[5] else 100), ("2317", 100))
+    ], columns=["date", "symbol", "open", "close"])
+    factors = pd.DataFrame([
+        (days[3], "2330", *([0.9] * 5)),
+        (days[7], "2317", *([0.6] * 5)),
+    ], columns=["available_date", "symbol", *SCORE_WEIGHTS])
+    membership = pd.DataFrame([(days[0], "2330"), (days[0], "2317")], columns=["date", "symbol"])
+    actions = pd.DataFrame([(days[5], "2330", kind, value)], columns=["date", "symbol", "kind", "value"])
+    inputs = {"prices": prices, "universe": membership, "factors": factors, "actions": actions}
+    end = days[8] if kind == "split" else days[-1]
+    report = replay(inputs, pd.Series(100.0, index=days), days[0], end, days[6], 10_000, 1, 20)
+    if kind == "split":
+        assert report["trades"][0]["shares"] > 190
+        assert report["out_of_sample"]["monthly"][0]["turnover_pct"] == 0
+    else:
+        assert all(trade["symbol"] != "2330" for trade in report["trades"])
+
+
 def test_portfolio_unheld_sell_signal_cannot_create_draft(monkeypatch):
     day = pd.Timestamp("2025-01-03")
     monkeypatch.setattr("src.analysis.portfolio.twse_benchmark",
                         lambda *args: pd.Series([100], index=[day]))
     monkeypatch.setattr("src.analysis.portfolio.MultiFactorModel.score_stock",
                         lambda *args: dict(close_price=100, price_date="2025-01-03", total_score=0.1,
-                                           data_available={"fundamental": True, "institutional": True}))
+                                           factor_dates={"per": "2025-01-03", "institutional": "2025-01-03"}))
     client = SimpleNamespace(per_pbr_list=pd.DataFrame)
     result = portfolio_signals(client, Account(money(1000), {}, []), ["2330"], True,
                                now=datetime(2025, 1, 3, 19, tzinfo=TAIPEI))
     assert result[0]["signal"] == "AVOID"
     assert result[0]["draft"] is None
+
+
+def test_portfolio_requires_current_factors_and_can_use_verified_equity(monkeypatch):
+    day = pd.Timestamp("2025-01-03")
+    monkeypatch.setattr("src.analysis.portfolio.twse_benchmark",
+                        lambda *args: pd.Series([100], index=[day]))
+    dates = {"revenue": "2024-12-01", "institutional": "2024-11-15"}
+    monkeypatch.setattr("src.analysis.portfolio.MultiFactorModel.score_stock",
+                        lambda *args: dict(close_price=100, price_date="2025-01-03",
+                                           total_score=0.5, factor_dates=dates))
+    client = SimpleNamespace(per_pbr_list=pd.DataFrame)
+    holdings = Account(None, {"2330": Position(10, 10)}, [])
+    now = datetime(2025, 1, 3, 19, tzinfo=TAIPEI)
+    equity = {day.date(): money(2000)}
+    assert portfolio_signals(client, holdings, [], True, now, equity)[0]["signal"] == "WATCH"
+    dates["institutional"] = "2025-01-03"
+    current = portfolio_signals(client, holdings, [], True, now, equity)[0]
+    assert current["signal"] == "REDUCE"
+    assert current["weight_pct_estimate"] == 50
+    assert current["draft"]["shares"] == 6

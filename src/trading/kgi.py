@@ -2,10 +2,10 @@
 from decimal import Decimal
 from hashlib import sha256
 import os
-from time import monotonic
+from time import monotonic, sleep
 
 from src.config import SHARE_LOT_SIZE
-from src.trading.core import Account, OPEN, Order, OrderDraft, Position, TradeError, money
+from src.trading.core import Account, OPEN, Order, OrderDraft, Position, TradeError, fees_for_gross, money
 
 
 KGI_STATUS = {
@@ -134,7 +134,7 @@ class KGIBroker:
         data = self.api.Order.get_trades(True)
         if not isinstance(data, dict):
             raise TradeError("凱基未回傳可核對的委託紀錄")
-        return {key: raw for key, raw in data.items() if key != "無效單"}
+        return {key: raw for key, raw in data.copy().items() if key != "無效單"}
 
     @staticmethod
     def _lot(order):
@@ -171,6 +171,15 @@ class KGIBroker:
             cash = self._cash()
             orders = []
             for raw in self._trades().values():
+                if raw.order.action.name == "Buy" and cash is not None:
+                    deals = tuple(raw.order_status.deals)
+                    if getattr(raw.order_status.status, "name", "") in {"Filled", "PartFilled"} and not deals:
+                        cash = None
+                    elif deals:
+                        gross = sum(_shares(deal.quantity) * self._lot(raw.order) * _amount(deal.price)
+                                    for deal in deals)
+                        # Settlement data may predate these executions. Reserve them even if counted there.
+                        cash -= gross + fees_for_gross("buy", gross, str(raw.order.symbol))
                 try:
                     order = self._normalize(raw)
                 except TradeError:
@@ -182,8 +191,6 @@ class KGIBroker:
                             position = positions[raw.order.symbol]
                             positions[raw.order.symbol] = Position(position.shares, 0, position.mark)
                     continue
-                if self.mode == "kgi-sim" and order.draft.side == "buy" and cash is not None:
-                    cash -= order.filled_shares * order.draft.price
                 orders.append(order)
             return Account(cash, positions, orders)
         except TradeError:
@@ -222,7 +229,18 @@ class KGIBroker:
     def submit(self, draft, tag, prepared=None):
         params = prepared or self.prepare(draft, tag)
         try:
-            return self._normalize(self.api.Order.create_order(**params), draft, tag)
+            raw = self.api.Order.create_order(**params)
+            deadline = monotonic() + 2
+            result = self._normalize(raw, draft, tag)
+            while result.status in {"pending", "unknown"} and monotonic() < deadline:
+                sleep(0.1)
+                result = self._normalize(raw, draft, tag)
+                if result.status in {"pending", "unknown"}:
+                    matches = [item for item in self._trades().values()
+                               if getattr(item.order, "name", "") == tag]
+                    if len(matches) == 1:
+                        result = self._normalize(matches[0], draft, tag)
+            return result
         except Exception:
             raise TradeError(f"凱基委託 {tag} 結果未明，請先查單，避免重送") from None
 

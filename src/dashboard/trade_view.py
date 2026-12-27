@@ -24,7 +24,7 @@ def _error(error):
 def _account_data(environment):
     with open_trading(environment) as service:
         broker = service.broker
-        return broker.account_label, broker.snapshot(), broker.fills(), datetime.now(TAIPEI)
+        return broker.account_label, broker.snapshot(), broker.fills(), datetime.now(TAIPEI), str(service.journal_path)
 
 
 def _refresh(environment):
@@ -149,7 +149,7 @@ def _account_panel(environment, account_data):
     if account_data is None:
         st.info("按「更新帳戶」載入庫存、委託與成交。")
         return
-    account_label, state, fills, timestamp = account_data
+    account_label, state, fills, timestamp, account_key = account_data
     st.caption(f"{account_label} · 更新於 {timestamp:%H:%M:%S}")
     amount = _currency(state.available_cash)
     st.metric("估計可用資金", amount)
@@ -172,8 +172,10 @@ def _account_panel(environment, account_data):
         ], "目前沒有委託。")
         active = {order.id: order for order in state.orders if order.id and order.status in OPEN
                   and order.remaining > 0}
-        if active:
-            _order_actions(environment, active)
+        if active and timestamp.date() == datetime.now(TAIPEI).date():
+            _order_actions(environment, active, account_key)
+        elif active:
+            st.info("委託清單已跨日，請先更新帳戶。")
     with executions:
         _table([
             {"單號": entry["order_id"], "代號": entry["symbol"],
@@ -183,17 +185,29 @@ def _account_panel(environment, account_data):
         ], "目前沒有成交。")
 
 
-def _order_actions(environment, active):
+def _order_actions(environment, active, account_key):
     with st.expander("撤銷委託" if environment != "paper" else "撤銷委託或模擬成交"):
         order_id = st.selectbox("選擇未完成委託", list(active),
                                 format_func=lambda key: f"{key} · {active[key].draft.symbol} · "
                                                         f"{DIRECTIONS[active[key].draft.side]}")
         order = active[order_id]
-        checked = st.checkbox("確認撤銷這筆委託", key=f"trade_cancel_confirm_{environment}_{order_id}")
-        if st.button("送出撤單", disabled=not checked):
+        cancellation = st.session_state.get("trade_cancel_review")
+        if st.button("檢查撤單"):
+            st.session_state.pop("trade_cancel_review", None)
+            cancellation = None
             try:
                 with open_trading(environment) as service:
-                    result = service.cancel(order_id)
+                    if str(service.journal_path) != account_key:
+                        raise TradeError("交易帳戶已變更，請先更新帳戶")
+                    cancellation = service.preview_cancel(order_id, expected=order)
+                st.session_state.trade_cancel_review = cancellation
+            except ERRORS as error:
+                st.error(_error(error))
+        if cancellation is not None and cancellation.order == order and st.button("確認送出撤單"):
+            st.session_state.pop("trade_cancel_review", None)
+            try:
+                with open_trading(environment) as service:
+                    result = service.cancel(cancellation)
                 label = ORDER_LABELS.get(result.status, result.status)
                 st.session_state.trade_feedback = ("info", f"撤單回報 · {label}")
                 if environment == "paper":
@@ -224,7 +238,7 @@ def show():
                                  format_func=ENVIRONMENTS.get, horizontal=True)
     if st.session_state.get("trade_environment") != environment:
         st.session_state.trade_environment = environment
-        for key in ("trade_account", "trade_review", "trade_feedback"):
+        for key in ("trade_account", "trade_review", "trade_cancel_review", "trade_feedback"):
             st.session_state.pop(key, None)
         if environment == "paper":
             _refresh(environment)
@@ -232,6 +246,7 @@ def show():
         st.error("正式交易需要由本機位址啟動。請透過 dashboard 指令啟動。")
         return
     if refresh.button("更新帳戶"):
+        st.session_state.pop("trade_cancel_review", None)
         _refresh(environment)
     feedback = st.session_state.pop("trade_feedback", None)
     if feedback:

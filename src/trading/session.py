@@ -18,7 +18,8 @@ ENVIRONMENTS = {
 DIRECTIONS = {"buy": "買進", "sell": "賣出"}
 ORDER_LABELS = {
     "open": "等待成交", "partial": "部分成交", "pending": "券商處理中",
-    "filled": "全部成交", "cancelled": "已撤銷", "rejected": "已拒絕", "unknown": "待對帳",
+    "filled": "全部成交", "cancelled": "已撤銷", "expired": "當日到期",
+    "rejected": "已拒絕", "unknown": "待對帳",
 }
 _KGI_SESSION = RLock()
 

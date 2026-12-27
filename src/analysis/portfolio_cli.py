@@ -11,7 +11,7 @@ from src.analysis.portfolio import portfolio_signals
 from src.backtest.point_in_time import read_inputs, replay
 from src.config import REPORT_DIR, TOP_N_STOCKS
 from src.trading.cli import emit
-from src.trading.core import TAIPEI
+from src.trading.core import TAIPEI, money
 from src.trading.instruments import lookup_instrument
 from src.trading.session import open_trading
 
@@ -42,16 +42,27 @@ def _write_report(report, output):
     click.echo(f"報告已儲存至 {output}")
 
 
-def read_signals(client, broker, symbols, drafts=False):
+def _read_valuations(path):
+    frame = pd.read_csv(path)
+    frame["date"] = pd.to_datetime(frame["date"], format="%Y-%m-%d").dt.date
+    return frame.set_index("date", verify_integrity=True).sort_index()
+
+
+def read_signals(client, broker, symbols, drafts=False, valuations=None):
     watchlist = [lookup_instrument(symbol.strip()).symbol for symbol in symbols]
     with open_trading(broker) as service:
         account = service.broker.snapshot()
-    return portfolio_signals(client, account, watchlist, drafts)
+    equity_history = None
+    if valuations is not None:
+        equity_history = {day: money(value) for day, value in _read_valuations(valuations)["equity"].items()}
+        if any(value <= 0 for value in equity_history.values()):
+            raise ValueError("帳戶淨值須為正數")
+    return portfolio_signals(client, account, watchlist, drafts, equity_history=equity_history)
 
 
-def daily_portfolio_report(client, broker, symbols):
+def daily_portfolio_report(client, broker, symbols, valuations=None):
     now = datetime.now(TAIPEI)
-    report = read_signals(client, broker, symbols)
+    report = read_signals(client, broker, symbols, valuations=valuations)
     _write_report(report, REPORT_DIR / f"portfolio_{broker}_{now.date()}.json")
 
 
@@ -67,9 +78,11 @@ def portfolio(ctx):
 @click.argument("symbols", nargs=-1)
 @click.option("--broker", type=click.Choice(PORTFOLIO_BROKERS), default="paper")
 @click.option("--drafts", is_flag=True, help="產生委託草稿")
+@click.option("--valuations", type=click.Path(exists=True, path_type=Path, dir_okay=False),
+              help="每日帳戶淨值 CSV，提供對應收盤日的持倉占比")
 @click.option("--output", type=click.Path(path_type=Path, dir_okay=False))
 @click.pass_context
-def signals(ctx, symbols, broker, drafts, output):
+def signals(ctx, symbols, broker, drafts, valuations, output):
     """分析持股與觀察清單，使用最近可驗證的收盤日。"""
     from src.config import _ensure_dirs
     from src.data.cache_manager import init_db
@@ -78,9 +91,9 @@ def signals(ctx, symbols, broker, drafts, output):
     try:
         _ensure_dirs()
         init_db()
-        result = read_signals(FreeDataClient(), broker, symbols, drafts)
+        result = read_signals(FreeDataClient(), broker, symbols, drafts, valuations)
         _write_report(result, output)
-    except (ValueError, OSError) as error:
+    except (KeyError, ValueError, OSError) as error:
         raise click.ClickException(str(error)) from None
 
 
@@ -92,9 +105,8 @@ def signals(ctx, symbols, broker, drafts, output):
 def performance(valuations, benchmark, output):
     """讀取每日帳戶淨值、外部現金流及選填交易成本並產出月報。"""
     try:
-        frame = pd.read_csv(valuations)
-        frame["date"] = pd.to_datetime(frame["date"], format="%Y-%m-%d")
-        frame = frame.set_index("date").sort_index()
+        frame = _read_valuations(valuations)
+        frame.index = pd.DatetimeIndex(frame.index)
         if frame.empty:
             raise ValueError("淨值檔沒有資料")
         levels = _read_benchmark(benchmark) if benchmark else twse_benchmark(frame.index[0], frame.index[-1])

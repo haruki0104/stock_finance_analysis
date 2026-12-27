@@ -81,6 +81,7 @@ def replay(inputs, benchmark, start, end, out_of_sample, capital, top_n, max_dra
     cash = money(capital)
     shares = defaultdict(int)
     closing_marks = {}
+    exited = set()
     values, turnover, trades = {}, {}, []
     pending_targets = None
     total_cost = 0.0
@@ -103,25 +104,27 @@ def replay(inputs, benchmark, start, end, out_of_sample, capital, top_n, max_dra
             for kind in ("dividend", "split", "exit"):
                 for event in events[events["kind"] == kind].itertuples(index=False):
                     quantity = shares[event.symbol]
+                    value = money(event.value)
+                    if kind == "exit":
+                        exited.add(event.symbol)
+                        if plan is not None:
+                            plan.pop(event.symbol, None)
+                    if kind == "split" and plan is not None and event.symbol in plan:
+                        plan[event.symbol] = floor(plan[event.symbol] * value)
                     if not quantity:
                         continue
-                    value = money(event.value)
                     if kind == "dividend" and pd.notna(event.payment_date) and event.payment_date > day:
                         receivables[event.payment_date] += quantity * value
                     elif kind in {"dividend", "exit"}:
                         cash += quantity * value
                     if kind == "exit":
                         shares[event.symbol] = 0
-                        if plan is not None:
-                            plan.pop(event.symbol, None)
                     elif kind == "split":
                         new_quantity = quantity * value
                         if new_quantity != int(new_quantity):
                             raise ValueError("拆併股產生不足一股，請提供經調整的公司行動資料")
                         shares[event.symbol] = int(new_quantity)
                         closing_marks[event.symbol] /= value
-                        if plan is not None and event.symbol in plan:
-                            plan[event.symbol] = floor(plan[event.symbol] * value)
 
         if plan is not None:
             symbols = {symbol for symbol, quantity in shares.items() if quantity} | set(plan)
@@ -171,7 +174,7 @@ def replay(inputs, benchmark, start, end, out_of_sample, capital, top_n, max_dra
             available = next(pending_factors, None)
         membership = memberships[membership_dates[membership_dates.searchsorted(day, side="right") - 1]]
         selected = sorted(
-            (symbol for symbol in membership.intersection(bar.index)
+            (symbol for symbol in membership.intersection(bar.index) - exited
              if symbol in latest and (day - latest[symbol][0]).days <= 7),
             key=lambda symbol: (-latest[symbol][1], symbol),
         )[:top_n]
@@ -187,7 +190,8 @@ def replay(inputs, benchmark, start, end, out_of_sample, capital, top_n, max_dra
     test_equity = equity.loc[equity.index >= out_of_sample]
     # Anchor the test segment to the immediately preceding close.
     baseline = equity.loc[equity.index < out_of_sample].iloc[[-1]]
-    test = summarize(pd.concat([baseline, test_equity]), benchmark, turnover=turnover_series)
+    test = summarize(pd.concat([baseline, test_equity]), benchmark,
+                     turnover=turnover_series.loc[test_equity.index])
     overall = summarize(equity, benchmark, turnover=turnover_series)
     monthly_costs = defaultdict(float)
     for day, cost in daily_costs.items():

@@ -340,16 +340,19 @@ def analyze(ctx, stock_id: str, years: int, as_json: bool):
 @click.option("--watch", multiple=True, help="收盤後產出持倉報告，可重複指定股票代號")
 @click.option("--portfolio-broker", type=click.Choice(PORTFOLIO_BROKERS),
               help="啟用指定帳戶的收盤後持倉報告")
-def schedule(daemon, watch, portfolio_broker):
+@click.option("--portfolio-valuations", type=click.Path(exists=True, path_type=Path, dir_okay=False),
+              help="每日帳戶淨值 CSV，提供對應收盤日的持倉占比")
+def schedule(daemon, watch, portfolio_broker, portfolio_valuations):
     """執行每日資料更新排程"""
     from src.data.scheduler import run_scheduler, daily_update
     report = None
-    if watch or portfolio_broker:
+    if watch or portfolio_broker or portfolio_valuations:
         from functools import partial
         from src.analysis.portfolio_cli import daily_portfolio_report
         from src.data.scheduler import get_client
 
-        report = partial(daily_portfolio_report, get_client(), portfolio_broker or "paper", watch)
+        report = partial(daily_portfolio_report, get_client(), portfolio_broker or "paper", watch,
+                         valuations=portfolio_valuations)
     if daemon:
         run_scheduler(report)
     else:
@@ -358,13 +361,14 @@ def schedule(daemon, watch, portfolio_broker):
 
 
 @cli.command()
-def dashboard():
+@click.option("--bind", default="127.0.0.1", show_default=True, help="儀表板監聽位址")
+def dashboard(bind):
     """啟動 Streamlit 儀表板"""
     import subprocess
     dashboard_path = Path(__file__).resolve().parent / "dashboard" / "app.py"
     click.echo("啟動 Streamlit 儀表板...")
     subprocess.run([sys.executable, "-m", "streamlit", "run", str(dashboard_path),
-                    "--server.address", "127.0.0.1"])
+                    "--server.address", bind])
 
 
 @cli.command()

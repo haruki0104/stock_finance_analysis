@@ -119,13 +119,11 @@ def cancel(ctx, order_id):
     """確認後取消指定委託。"""
     service = trading_service(ctx)
     try:
-        item = next((row for row in service.broker.snapshot().orders if row.id == order_id), None)
-        if item is None:
-            raise TradeError("找不到此帳戶的委託")
+        cancellation = service.preview_cancel(order_id)
         emit({"environment": service.broker.mode, "account": service.broker.account_label,
-              **asdict(item)})
+              **asdict(cancellation.order)})
         click.confirm("確認取消這筆委託？", abort=True)
-        emit(asdict(service.cancel(order_id)))
+        emit(asdict(service.cancel(cancellation)))
     except (TradeError, sqlite3.Error, OSError) as error:
         raise trade_failure(error) from None
 

@@ -90,8 +90,10 @@ def run_trade_menu(data_dir=None, environment="paper"):
                     if not pending:
                         continue
                     order_id = click.prompt("委託單號", type=click.Choice(list(pending)))
-                    if choice == "6" and click.confirm("確認撤銷這筆委託？"):
-                        _list_orders([service.cancel(order_id)])
+                    if choice == "6":
+                        cancellation = service.preview_cancel(order_id, expected=pending[order_id])
+                        if click.confirm("確認撤銷這筆委託？"):
+                            _list_orders([service.cancel(cancellation)])
                     if choice == "7" and isinstance(broker, PaperBroker):
                         order = pending[order_id]
                         shares = click.prompt("模擬成交股數", type=click.IntRange(min=1, max=order.remaining))

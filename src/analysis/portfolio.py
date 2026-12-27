@@ -11,7 +11,7 @@ from src.model.multi_factor import MultiFactorModel
 from src.trading.core import OrderDraft, TAIPEI, TradeError, money
 
 
-def portfolio_signals(client, account, watchlist, allow_drafts=False, now=None):
+def portfolio_signals(client, account, watchlist, allow_drafts=False, now=None, equity_history=None):
     now = now or datetime.now(TAIPEI)
     today = now.date()
     # Use the latest published market close. Before 14:00 ignore today's partial bar.
@@ -38,10 +38,12 @@ def portfolio_signals(client, account, watchlist, allow_drafts=False, now=None):
     security_values = {}
     for symbol, position in account.positions.items():
         row = quotes.get(symbol)
-        if row and row["close_price"] > 0:
+        if row and expected is not None and row["price_date"] == expected.isoformat() and row["close_price"] > 0:
             security_values[symbol] = position.shares * money(row["close_price"])
     nav = None
-    if account.cash is not None and len(security_values) == len(account.positions):
+    if equity_history is not None:
+        nav = equity_history.get(expected)
+    elif account.cash is not None and len(security_values) == len(account.positions):
         nav = account.cash + sum(security_values.values())
     output = []
     for symbol in symbols:
@@ -53,7 +55,13 @@ def portfolio_signals(client, account, watchlist, allow_drafts=False, now=None):
         if price is not None and (not isfinite(price) or price <= 0):
             price = None
         date = row.get("price_date")
-        coverage = row.get("data_available", {})
+        factor_dates = row.get("factor_dates", {})
+        revenue_date = factor_dates.get("revenue")
+        institutional_current = factor_dates.get("institutional") == date
+        fundamental_current = factor_dates.get("per") == date or (
+            expected is not None and date is not None and revenue_date is not None
+            and (expected - timedelta(days=62)).isoformat() <= revenue_date <= date
+        )
         valuation = None
         if price and {"stock_id", "date", "PER"} <= set(per_table):
             matching = per_table.loc[per_table["stock_id"].astype(str) == symbol]
@@ -65,15 +73,17 @@ def portfolio_signals(client, account, watchlist, allow_drafts=False, now=None):
         draft = None
         if expected is None or date != expected.isoformat():
             signal, reason = "WATCH", "股價日期落後或無法確認最近交易日"
-        elif not price or not all(coverage.get(name) for name in ("fundamental", "institutional")):
-            signal, reason = "WATCH", "股價、基本面或籌碼資料不足"
+        elif not price or not institutional_current or not fundamental_current:
+            signal, reason = "WATCH", "股價、基本面或籌碼資料過期或不足"
         elif row["total_score"] < 0.30:
             signal = "EXIT" if held else "AVOID"
             reason = "多因子評分低於 0.30"
         elif held and (weight is not None and weight > MAX_POSITION_PCT):
             signal, reason = "REDUCE", "持倉占比超過設定上限"
         elif held:
-            signal, reason = "HOLD", "已持有且未觸及出場或減碼條件"
+            signal = "HOLD"
+            reason = ("缺少該收盤日帳戶淨值，無法判斷持倉占比" if weight is None
+                      else "已持有且未觸及出場或減碼條件")
         elif (valuation and price <= valuation[1] and row["total_score"] >= 0.45
               and row["technical"] >= 0.6):
             signal, reason = "BUY_CANDIDATE", "多因子與技術面達門檻，收盤價在估值上限內"
@@ -100,6 +110,7 @@ def portfolio_signals(client, account, watchlist, allow_drafts=False, now=None):
             ),
             "valuation_range": valuation, "shares": held, "sellable": sellable,
             "weight_pct_estimate": weight, "total_score": row.get("total_score"),
+            "factor_dates": factor_dates,
             "technical": row.get("technical"), "fundamental": row.get("fundamental"),
             "institutional": row.get("institutional"), "draft": draft,
         })

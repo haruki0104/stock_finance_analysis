@@ -1,9 +1,19 @@
 from contextlib import closing, contextmanager
+from collections import defaultdict
 from datetime import datetime
 from uuid import uuid4
 import sqlite3
 
-from src.trading.core import Account, OPEN, Order, OrderDraft, Position, TAIPEI, TradeError, fees, money
+from src.trading.core import Account, OPEN, Order, OrderDraft, Position, TAIPEI, TradeError, fees_for_gross, money
+
+
+def trading_day():
+    return datetime.now(TAIPEI).date().isoformat()
+
+
+def _reserve(draft, filled, gross, paid):
+    remaining = (draft.shares - filled) * draft.price
+    return remaining + max(0, fees_for_gross("buy", gross + remaining, draft.symbol) - paid)
 
 
 class PaperBroker:
@@ -22,8 +32,10 @@ class PaperBroker:
             )
             db.execute(
                 "CREATE TABLE IF NOT EXISTS orders (id TEXT PRIMARY KEY, tag TEXT, "
-                "symbol TEXT, side TEXT, shares INTEGER, price TEXT, status TEXT, filled INTEGER)"
+                "symbol TEXT, side TEXT, shares INTEGER, price TEXT, status TEXT, filled INTEGER, created_date TEXT)"
             )
+            if "created_date" not in {column["name"] for column in db.execute("PRAGMA table_info(orders)")}:
+                db.execute("ALTER TABLE orders ADD COLUMN created_date TEXT")
             db.execute(
                 "CREATE TABLE IF NOT EXISTS fills (order_id TEXT, symbol TEXT, side TEXT, "
                 "shares INTEGER, price TEXT, fees TEXT, filled_at TEXT)"
@@ -37,16 +49,32 @@ class PaperBroker:
             yield db
 
     @staticmethod
-    def _order(row):
+    def _expire(db):
+        db.execute("UPDATE orders SET status='expired' WHERE status IN ('open', 'partial') "
+                   "AND (created_date IS NULL OR created_date < ?)", (trading_day(),))
+
+    @staticmethod
+    def _order(row, execution=None):
         draft = OrderDraft(row["symbol"], row["side"], row["shares"], money(row["price"]))
-        return Order(row["id"], row["tag"], draft, row["status"], row["filled"])
+        reserve = None
+        if execution is not None and draft.side == "buy" and row["status"] in OPEN:
+            reserve = _reserve(draft, row["filled"], *execution)
+        return Order(row["id"], row["tag"], draft, row["status"], row["filled"], reserve)
 
     def _snapshot(self, db):
+        self._expire(db)
+        executions = defaultdict(lambda: (money(0), money(0)))
+        for row in db.execute(
+            "SELECT fills.* FROM fills JOIN orders ON fills.order_id=orders.id "
+            "WHERE orders.side='buy' AND orders.status IN ('open', 'partial')"
+        ):
+            gross, paid = executions[row["order_id"]]
+            executions[row["order_id"]] = gross + money(row["price"]) * row["shares"], paid + money(row["fees"])
         return Account(
             money(db.execute("SELECT amount FROM cash WHERE id=1").fetchone()["amount"]),
             {row["symbol"]: Position(row["shares"], row["shares"], money(row["mark"]))
              for row in db.execute("SELECT * FROM positions WHERE shares > 0")},
-            [self._order(row) for row in db.execute("SELECT * FROM orders ORDER BY rowid")],
+            [self._order(row, executions[row["id"]]) for row in db.execute("SELECT * FROM orders ORDER BY rowid")],
         )
 
     def snapshot(self):
@@ -64,12 +92,13 @@ class PaperBroker:
             if draft.side == "sell" and draft.shares > snapshot.sellable(draft.symbol):
                 raise TradeError("模擬可賣股數不足")
             order_id = uuid4().hex[:12]
-            db.execute("INSERT INTO orders VALUES (?, ?, ?, ?, ?, ?, 'open', 0)", (
-                order_id, tag, draft.symbol, draft.side, draft.shares, str(draft.price),
+            db.execute("INSERT INTO orders VALUES (?, ?, ?, ?, ?, ?, 'open', 0, ?)", (
+                order_id, tag, draft.symbol, draft.side, draft.shares, str(draft.price), trading_day(),
             ))
             return Order(order_id, tag, draft, "open")
 
     def _active_order(self, db, order_id):
+        self._expire(db)
         row = db.execute("SELECT * FROM orders WHERE id=?", (order_id,)).fetchone()
         if row is None:
             raise TradeError("找不到模擬委託")
@@ -98,7 +127,11 @@ class PaperBroker:
             account = self._snapshot(db)
             held = account.positions.get(draft.symbol, Position(0, 0)).shares
             gross = shares * price
-            cost = fees(draft.side, shares, price, draft.symbol)
+            prior_gross = prior_paid = money(0)
+            for fill in db.execute("SELECT shares, price, fees FROM fills WHERE order_id=?", (order_id,)):
+                prior_gross += money(fill["price"]) * fill["shares"]
+                prior_paid += money(fill["fees"])
+            cost = max(0, fees_for_gross(draft.side, prior_gross + gross, draft.symbol) - prior_paid)
             new_cash = account.cash - gross - cost if buy else account.cash + gross - cost
             new_held = held + shares if buy else held - shares
             filled = order.filled_shares + shares
@@ -111,9 +144,10 @@ class PaperBroker:
             if buy:
                 # The cash reservation includes the commission on the outstanding quantity.
                 other_cash = Account(account.cash, account.positions, other_orders).available_cash
-                remaining_reserve = draft.price * new_order.remaining
-                if new_order.remaining:
-                    remaining_reserve += fees("buy", new_order.remaining, draft.price, draft.symbol)
+                remaining_reserve = (
+                    _reserve(draft, filled, prior_gross + gross, prior_paid + cost)
+                    if new_order.remaining else 0
+                )
                 if gross + cost + remaining_reserve > other_cash:
                     raise TradeError("模擬成交後的資金不足以保留剩餘委託")
             db.execute("UPDATE cash SET amount=? WHERE id=1", (str(updated.cash),))

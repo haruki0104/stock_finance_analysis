@@ -1,7 +1,7 @@
 from contextlib import closing, contextmanager
 from dataclasses import asdict, dataclass
 from decimal import Decimal, ROUND_UP
-from datetime import datetime
+from datetime import datetime, timedelta
 import fcntl
 import sqlite3
 from typing import Protocol
@@ -31,7 +31,10 @@ def money(value):
 
 
 def fees(side, shares, price, symbol):
-    gross = shares * price
+    return fees_for_gross(side, shares * price, symbol)
+
+
+def fees_for_gross(side, gross, symbol):
     commission = (gross * money(TRADING_FEE_RATE)).to_integral_value(rounding=ROUND_UP)
     tax_rate = Decimal("0.001") if symbol.startswith("00") else money(TAX_RATE)
     tax = (gross * tax_rate).to_integral_value(rounding=ROUND_UP) if side == "sell" else 0
@@ -84,10 +87,18 @@ class Order:
     draft: OrderDraft
     status: str
     filled_shares: int = 0
+    reserved_cash: Decimal | None = None
 
     @property
     def remaining(self):
         return self.draft.shares - self.filled_shares
+
+
+@dataclass(frozen=True)
+class Cancellation:
+    account_key: str
+    reviewed_at: datetime
+    order: Order
 
 
 @dataclass(frozen=True)
@@ -101,8 +112,10 @@ class Account:
         if self.cash is None:
             return None
         reserve = sum(
-            item.remaining * item.draft.price
-            + fees("buy", item.remaining, item.draft.price, item.draft.symbol)
+            item.reserved_cash if item.reserved_cash is not None else (
+                item.remaining * item.draft.price
+                + fees("buy", item.remaining, item.draft.price, item.draft.symbol)
+            )
             for item in self.orders
             if item.status in OPEN and item.draft.side == "buy" and item.remaining > 0
         )
@@ -144,6 +157,9 @@ class TradingService:
         self.instrument_lookup = instrument_lookup or lookup_instrument
 
     def preview(self, draft):
+        return self._preview(draft)
+
+    def _preview(self, draft, snapshot=None):
         try:
             instrument = self.instrument_lookup(draft.symbol)
         except InstrumentError as error:
@@ -153,7 +169,8 @@ class TradingService:
                 raise TradeError("正式下單需先設定正數 TRADE_MAX_NOTIONAL")
             if draft.gross + draft.fees > self.max_notional:
                 raise TradeError("委託金額含預估費用超過單筆上限")
-        snapshot = self.broker.snapshot()
+        if snapshot is None:
+            snapshot = self.broker.snapshot()
         sellable = snapshot.sellable(draft.symbol, draft.shares)
         if draft.side == "sell" and draft.shares > sellable:
             raise TradeError(f"可賣股數不足（此委託可賣 {sellable:,} 股）")
@@ -180,8 +197,10 @@ class TradingService:
             db.execute(
                 "CREATE TABLE IF NOT EXISTS submissions ("
                 "tag TEXT PRIMARY KEY, trade_date TEXT, symbol TEXT, side TEXT, "
-                "shares INTEGER, price TEXT, broker_id TEXT)"
+                "shares INTEGER, price TEXT, broker_id TEXT, awaiting_terminal INTEGER NOT NULL DEFAULT 0)"
             )
+            if "awaiting_terminal" not in {row[1] for row in db.execute("PRAGMA table_info(submissions)")}:
+                db.execute("ALTER TABLE submissions ADD COLUMN awaiting_terminal INTEGER NOT NULL DEFAULT 0")
             yield db
 
     def submit(self, draft):
@@ -193,23 +212,28 @@ class TradingService:
             day = datetime.now(TAIPEI).date().isoformat()
             tag = uuid4().hex[:6]
             with self.journal() as db:
-                for old_tag, trade_date, symbol, side, shares, price in db.execute(
-                    "SELECT tag, trade_date, symbol, side, shares, price FROM submissions "
-                    "WHERE broker_id IS NULL"
+                for old_tag, trade_date, symbol, side, shares, price, broker_id in db.execute(
+                    "SELECT tag, trade_date, symbol, side, shares, price, broker_id FROM submissions "
+                    "WHERE broker_id IS NULL OR (awaiting_terminal = 1 AND trade_date = ?)", (day,)
                 ).fetchall():
                     expected = OrderDraft(symbol, side, shares, money(price))
                     matches = [
                         item for item in account.orders
-                        if item.tag == old_tag and item.draft == expected
-                        and item.id and item.status != "unknown"
+                        if item.id and item.status not in {"pending", "unknown"}
+                        and ((broker_id is None and item.tag == old_tag and item.draft == expected)
+                             or (broker_id is not None and item.id == broker_id
+                                 and item.draft.symbol == symbol and item.draft.side == side
+                                 and item.tag in {"", old_tag}))
                     ]
                     if day != trade_date or len(matches) != 1:
                         raise TradeError(f"委託 {old_tag} 尚未對帳，已暫停新增實單，請向券商確認")
-                    db.execute("UPDATE submissions SET broker_id=? WHERE tag=?", (matches[0].id, old_tag))
-                self.preview(draft)
+                    match = matches[0]
+                    db.execute("UPDATE submissions SET broker_id=?, awaiting_terminal=? WHERE tag=?",
+                               (match.id, int(match.status in OPEN), old_tag))
+                self._preview(draft, account)
                 prepared = self.broker.prepare(draft, tag)
                 db.execute(
-                    "INSERT INTO submissions VALUES (?, ?, ?, ?, ?, ?, NULL)",
+                    "INSERT INTO submissions (tag, trade_date, symbol, side, shares, price) VALUES (?, ?, ?, ?, ?, ?)",
                     (tag, day, draft.symbol, draft.side, draft.shares, str(draft.price)),
                 )
             # Commit the intent before making the remote call. Never retry an ambiguous send.
@@ -217,33 +241,48 @@ class TradingService:
                 order = self.broker.submit(draft, tag, prepared)
             except Exception:
                 raise TradeError(f"委託 {tag} 送出結果未明，請先查詢券商委託紀錄") from None
-            if order.status == "rejected":
+            broker_id = order.id or (f"rejected:{tag}" if order.status == "rejected" else "")
+            if broker_id and order.status not in {"pending", "unknown"}:
                 with self.journal() as db:
-                    db.execute("UPDATE submissions SET broker_id=? WHERE tag=?",
-                               (order.id or f"rejected:{tag}", tag))
-            elif order.id and order.status not in {"pending", "unknown"}:
-                with self.journal() as db:
-                    db.execute("UPDATE submissions SET broker_id=? WHERE tag=?", (order.id, tag))
+                    db.execute("UPDATE submissions SET broker_id=?, awaiting_terminal=? WHERE tag=?",
+                               (broker_id, int(order.status in OPEN), tag))
             return order
 
-    def cancel(self, order_id):
+    def preview_cancel(self, order_id, expected=None):
+        order = next((row for row in self.broker.snapshot().orders if row.id == order_id), None)
+        if order is None or order.status not in OPEN or order.remaining <= 0:
+            raise TradeError("找不到可撤銷的委託，請更新帳戶")
+        if expected is not None and order != expected:
+            raise TradeError("委託內容已變更，請更新帳戶後重新確認")
+        return Cancellation(str(self.journal_path), datetime.now(TAIPEI), order)
+
+    def cancel(self, confirmation):
         with self.locked():
-            return self.broker.cancel(order_id)
+            now = datetime.now(TAIPEI)
+            if (confirmation.account_key != str(self.journal_path)
+                    or confirmation.reviewed_at.date() != now.date()
+                    or not timedelta(0) <= now - confirmation.reviewed_at <= timedelta(minutes=2)):
+                raise TradeError("撤單預覽已過期或帳戶已變更，請重新確認")
+            self.preview_cancel(confirmation.order.id, expected=confirmation.order)
+            return self.broker.cancel(confirmation.order.id)
 
     def unresolved(self):
         with self.locked(), self.journal() as db:
             rows = db.execute(
-                "SELECT tag, trade_date, symbol, side, shares, price FROM submissions WHERE broker_id IS NULL"
+                "SELECT tag, trade_date, symbol, side, shares, price, broker_id FROM submissions "
+                "WHERE broker_id IS NULL OR (awaiting_terminal = 1 AND trade_date = ?)",
+                (datetime.now(TAIPEI).date().isoformat(),),
             )
-            return [dict(zip(("tag", "date", "symbol", "side", "shares", "price"), row)) for row in rows]
+            return [dict(zip(("tag", "date", "symbol", "side", "shares", "price", "broker_id"), row)) for row in rows]
 
     def resolve(self, tag, reference):
         if self.broker.mode != "live" or not reference.strip():
             raise TradeError("此操作需使用正式帳戶並保留券商查證結果")
         with self.locked(), self.journal() as db:
             result = db.execute(
-                "UPDATE submissions SET broker_id=? WHERE tag=? AND broker_id IS NULL",
-                (f"verified:{reference.strip()}", tag),
+                "UPDATE submissions SET broker_id=?, awaiting_terminal=0 WHERE tag=? "
+                "AND (broker_id IS NULL OR (awaiting_terminal=1 AND trade_date=?))",
+                (f"verified:{reference.strip()}", tag, datetime.now(TAIPEI).date().isoformat()),
             )
             if result.rowcount != 1:
                 raise TradeError("找不到待查證委託")
