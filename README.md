@@ -151,6 +151,52 @@ python3 src/validate_prediction.py --record reports/prediction_record_<日期>.j
 
 Docker 環境的使用方式詳見 [DOCKER.md](DOCKER.md)。
 
+## 現股交易與投資組合
+
+使用 `python src/main.py dashboard` 開啟本機網頁。選「現股交易」可用代號或名稱找股票、預覽委託、確認送單，並在右側查看庫存、委託和成交。選「多因子分析」可切換到原有分析頁。終端使用 `python src/main.py trade menu`，也可從主選單按 `T` 進入買賣及帳務選單。
+
+下單和預覽共用證交所與櫃買中心的證券名錄驗證，會顯示核對到的股票名稱與市場。首版交易範圍為上市櫃四碼普通股與純數字 ETF。像 `2001` 這類名錄查無的代號會在第一階段擋下，合法代號仍須通過券商當日的交易條件。[證交所上市證券名錄](https://isin.twse.com.tw/isin/C_public.jsp?strMode=2) · [上櫃證券名錄](https://isin.twse.com.tw/isin/C_public.jsp?strMode=4)
+
+交易指令預設使用本機模擬帳戶，起始資金為新台幣 100 萬元。數量一律輸入股數，整張與零股分單。所有委託為現股當日限價單，賣單受可賣股數與未成交委託限制。
+
+```bash
+python src/main.py trade account
+python src/main.py trade order buy 2330 5 100 --preview
+python src/main.py trade order buy 2330 5 100
+python src/main.py trade simulate-fill <ORDER_ID> 3 99
+python src/main.py trade orders
+python src/main.py trade fills
+python src/main.py trade cancel <ORDER_ID>
+python src/main.py trade order sell 2330 3 100
+```
+
+以上價格只用於示範本機模擬流程。凱基正式或測試環境需另安裝 `python -m pip install kgisuperpy`，依凱基官方流程簽署 API 文件並安裝憑證元件。啟動程式前在本機環境設定 `KGI_ACCOUNT`（凱基證券帳號）、`KGI_PERSON_ID`、`KGI_PASSWORD`。先以 `trade --broker kgi-sim account` 或介面的「凱基測試」核對帳戶，再測試查單、下單、撤單。測試環境使用估計的模擬資金。憑證、帳號及密碼放在本機。[凱基官方安裝與憑證](https://superpy.kgieworld.com.tw/kgipythonapi/guide/tw/prefix) · [開通與測試](https://superpy.kgieworld.com.tw/kgipythonapi/guide/tw/terms)
+
+完成凱基測試及正式開通後，用 `trade --broker kgi-live account` 核對帳務。正式送單須設定 `KGI_LIVE_ENABLED=1` 與 `TRADE_MAX_NOTIONAL`（每筆含預估費用的台幣上限）。正式買進時先在中國信託核對銀行餘額，再填入介面或使用 `trade --broker kgi-live --settlement-cash <銀行餘額> order … --preview`。系統會預留凱基交割款及未成交買單。買進、賣出與撤單均須手動確認，成交狀態以券商回報為準。既有永豐指令 `sinopac-sim` 與 `live` 可繼續使用。[凱基交割金額介面](https://superpy.kgieworld.com.tw/kgipythonapi/guide/tw/accountSettleAmt)
+
+送單逾時時，先執行 `trade --broker kgi-live orders` 及 `trade --broker kgi-live reconcile`。當日能比對到同一筆委託時，系統在下次送單前自動對帳。若仍無法比對，向券商查明並核對資金及庫存後，用 `trade --broker kgi-live reconcile <TAG> --reference <券商查證編號>` 留存結果、解除鎖定。
+
+```bash
+python src/main.py portfolio signals 2330 2317 --drafts
+python src/main.py schedule --daemon --watch 2330 --watch 2317
+python src/main.py portfolio performance data/valuations.csv
+python src/main.py portfolio backtest data/history --start 2020-01-02 --end 2025-12-31 \
+  --out-of-sample 2024-01-02 --max-drawdown 20 --output reports/portfolio_backtest.json
+```
+
+每日排程依台北時間於平日收盤後更新持倉報告。加上 `--portfolio-broker kgi-live` 可查閱凱基現股持倉。分析使用最近可核對的收盤價，草稿需另在交易介面確認送出。第二階段檢查行情日期、資料缺漏和回測品質，並用實際帳戶報酬和樣本外回測追蹤多年年化淨總報酬 10%～20% 的目標。
+
+| 輸入 | 欄位與規則 |
+| --- | --- |
+| 每日淨值 `valuations.csv` | `date,equity`，選填 `external_flow,traded_notional,trading_cost`。以已扣交易成本、含息的收盤淨值填報。入金為正、出金為負，時間加權報酬將外部資金流視為當日收盤後入帳。 |
+| `prices.csv` | `date,symbol,open,close`，提供未還原且可交易的開收盤價，包含歷史上已下市的標的。無成交或停牌日省略該股票的列。 |
+| `universe.csv` | `date,symbol`，每個日期提供當時完整的投資範圍，沿用至下一份快照。回測起日前需已有快照。 |
+| `factors.csv` | `available_date,symbol,fundamental,institutional,technical,warrant,sentiment`，以分數實際可取得的日期入檔。資料須在當日收盤前後的決策時點已公布，分數範圍 0～1。 |
+| `actions.csv` | `date,symbol,kind,value`，可填每股現金股利 `dividend`、新舊股數比 `split` 或下市時每股可收回金額 `exit`。股利使用除息日，提供 `payment_date` 可將可用現金延後到實際入帳日，省略時以除息日入帳估算。無公司行動時仍須提供表頭。 |
+| 自備含息基準 | `date,close`，傳入 `--benchmark`。預設向證交所取發行量加權股價報酬指數。分析 0050 歷史成份股時，使用 `--universe 0050 --benchmark <0050含息買入持有CSV>`。 |
+
+歷史回測每週最後一個交易日收盤後選股，於下一個交易日用開盤價和滑價估計成交，包含手續費、交易稅、股利及公司行動。固定權重沿用至樣本外，報告包含逐年、逐月、換手率、成本和最大回撤。專案既有的短期回測與今日成份股清單可用於探索。正式的歷史績效評估需用上表的歷史資料快照。[證交所含息指數](https://www.twse.com.tw/zh/indices/taiex/mfi94u.html)
+
 ---
 
 ## 回測優化與 0050 分析流程

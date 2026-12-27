@@ -118,7 +118,7 @@ class FreeDataClient:
         return df[mask].sort_values("date").drop_duplicates(subset=["date"]).reset_index(drop=True)
 
     def per_pbr_list(self) -> pd.DataFrame:
-        key = "free_PER_PBR_list"
+        key = "free_PER_PBR_dated_list"
         cache = get_cached(key, "", "", "", CACHE_EXPIRE_DAYS)
         if cache is not None and not cache.empty:
             return cache
@@ -131,6 +131,7 @@ class FreeDataClient:
                     # Zero-pad to 4 digits so string comparison works across markets
                     "stock_id": str(item["Code"]).zfill(4),
                     "stock_name": item.get("Name", ""),
+                    "date": pd.to_datetime(item.get("Date"), format="%Y%m%d", errors="coerce"),
                     "close_price": float(item.get("ClosePrice", 0) or 0),
                     "dividend_yield": float(item.get("DividendYield", 0) or 0),
                     "PER": float(item.get("PEratio", 0) or 0) if item.get("PEratio", "") else None,
@@ -152,8 +153,10 @@ class FreeDataClient:
         # stock_id stored as zero-padded string; normalize input the same way
         sid_norm = str(stock_id).zfill(4)
         result = all_data[all_data["stock_id"] == sid_norm].copy()
-        if not result.empty:
-            result["date"] = datetime.now().strftime("%Y-%m-%d")
+        if start_date:
+            result = result[result["date"] >= pd.Timestamp(start_date)]
+        if end_date:
+            result = result[result["date"] <= pd.Timestamp(end_date)]
         return result
 
     def month_revenue(self, stock_id: str, start_date: str, end_date: str) -> pd.DataFrame:

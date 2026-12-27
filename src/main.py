@@ -30,6 +30,8 @@ from src.data.cache_manager import init_db, clear_cache
 from src.data.stock_universe import get_all_stocks
 from src.model.multi_factor import MultiFactorModel
 from src.model.signal import generate_signals
+from src.analysis.portfolio_cli import PORTFOLIO_BROKERS, portfolio
+from src.trading.cli import trade
 
 
 __version__ = "1.1.0"
@@ -60,9 +62,11 @@ def _market_clients():
 @click.pass_context
 def cli(ctx, market):
     """台股多因子分析系統 - CLI (v1.1.0)"""
-    _ensure_dirs()
-    init_db()
-    ctx.obj = {"market": market, "client": _market_clients()[market]}
+    ctx.obj = {"market": market}
+    if ctx.invoked_subcommand not in {"trade", "portfolio"}:
+        _ensure_dirs()
+        init_db()
+        ctx.obj["client"] = _market_clients()[market]
     if ctx.invoked_subcommand is None:
         ctx.invoke(menu)
 
@@ -87,6 +91,7 @@ def menu(ctx):
         ("3", "多因子評分 (批次篩選)", "score"),
         ("4", "執行策略回測", "backtest"),
         ("5", "啟動 Streamlit 視覺化儀表板", "dashboard"),
+        ("T", "台股現股買賣與帳務", "trade_menu"),
         ("6", "執行每日資料更新", "schedule"),
         ("7", "顯示評分權重配置", "weights"),
         ("8", "訓練短期預測模型", "train_model"),
@@ -100,7 +105,7 @@ def menu(ctx):
         for key, desc, _ in options:
             click.echo(f"  [{key}] {desc}")
 
-        choice = click.prompt("\n請輸入選項編號", type=str, default="1")
+        choice = click.prompt("\n請輸入選項編號", type=str, default="T").strip().upper()
 
         if choice == "0":
             click.echo("正在離開系統...")
@@ -130,6 +135,12 @@ def menu(ctx):
             elif cmd_name == "dashboard":
                 ctx.invoke(dashboard)
                 break
+            elif cmd_name == "trade_menu":
+                if ctx.obj["market"] != "TW":
+                    raise click.ClickException("交易選單僅支援台股")
+                from src.trading.menu import run_trade_menu
+
+                run_trade_menu()
             elif cmd_name == "schedule":
                 ctx.invoke(schedule)
             elif cmd_name == "weights":
@@ -288,9 +299,14 @@ def backtest(start, end, days, cash, top_n, strategy, max_stocks, workers):
     click.echo(f"執行回測 ({strategy})...")
     results = engine.run()
 
-    benchmark_return = 0.0
+    from src.analysis.performance import twse_benchmark
+    try:
+        benchmark = twse_benchmark(engine.start_date, engine.end_date)
+    except (ValueError, OSError) as error:
+        benchmark = None
+        logger.warning(f"無法取得含息基準: {error}")
     generate_report(results, strategy_name=strategy.title(),
-                    benchmark_return=benchmark_return)
+                    benchmark_levels=benchmark)
 
     click.echo(f"\n回測報告已儲存至 {REPORT_DIR}")
 
@@ -299,9 +315,18 @@ def backtest(start, end, days, cash, top_n, strategy, max_stocks, workers):
 @click.argument("stock_id", required=True)
 @click.option("--years", default=2, help="分析年數")
 @click.option("--json", "as_json", is_flag=True, help="輸出 JSON 格式")
-def analyze(stock_id: str, years: int, as_json: bool):
+@click.pass_context
+def analyze(ctx, stock_id: str, years: int, as_json: bool):
     """分析單一個股"""
     from src.analysis.stock_report import analyze_stock, print_analysis_report
+    if ctx.obj["market"] == "TW":
+        from src.trading.instruments import InstrumentError, lookup_instrument
+
+        try:
+            lookup_instrument(stock_id.strip())
+        except InstrumentError as error:
+            raise click.ClickException(str(error)) from None
+        stock_id = stock_id.strip()
     result = analyze_stock(stock_id, years=years)
     if as_json:
         import json
@@ -312,13 +337,23 @@ def analyze(stock_id: str, years: int, as_json: bool):
 
 @cli.command()
 @click.option("--daemon", is_flag=True, help="持續執行排程")
-def schedule(daemon):
+@click.option("--watch", multiple=True, help="收盤後產出持倉報告，可重複指定股票代號")
+@click.option("--portfolio-broker", type=click.Choice(PORTFOLIO_BROKERS),
+              help="啟用指定帳戶的收盤後持倉報告")
+def schedule(daemon, watch, portfolio_broker):
     """執行每日資料更新排程"""
     from src.data.scheduler import run_scheduler, daily_update
+    report = None
+    if watch or portfolio_broker:
+        from functools import partial
+        from src.analysis.portfolio_cli import daily_portfolio_report
+        from src.data.scheduler import get_client
+
+        report = partial(daily_portfolio_report, get_client(), portfolio_broker or "paper", watch)
     if daemon:
-        run_scheduler()
+        run_scheduler(report)
     else:
-        daily_update()
+        daily_update(report)
         click.echo("每日更新完成")
 
 
@@ -328,7 +363,8 @@ def dashboard():
     import subprocess
     dashboard_path = Path(__file__).resolve().parent / "dashboard" / "app.py"
     click.echo("啟動 Streamlit 儀表板...")
-    subprocess.run([sys.executable, "-m", "streamlit", "run", str(dashboard_path)])
+    subprocess.run([sys.executable, "-m", "streamlit", "run", str(dashboard_path),
+                    "--server.address", "127.0.0.1"])
 
 
 @cli.command()
@@ -558,6 +594,10 @@ def backtest_etf(days, cash, top_n, workers):
         model_factory=lambda w: MultiFactorModel(client, weights=w),
         days=days, cash=cash, top_n=top_n, workers=workers,
     )
+
+
+cli.add_command(trade)
+cli.add_command(portfolio)
 
 
 if __name__ == "__main__":

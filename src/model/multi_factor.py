@@ -37,6 +37,7 @@ class MultiFactorModel:
             institutional = 0.5
             warrant_s = 0.5
             sentiment = 0.5
+            data_available = {}
             
             # Only compute if supported by client (TaiwanMarketClient)
             if hasattr(self.client, 'month_revenue'):
@@ -44,10 +45,12 @@ class MultiFactorModel:
                 per = safe_fetch(self.client.per_pbr, stock_id, start_date, end_date)
                 dividend = safe_fetch(self.client.dividend, stock_id, start_date, end_date)
                 fundamental = calc_fundamental_score(stock_id, price, revenue, per, dividend)
+                data_available["fundamental"] = not revenue.empty or not per.empty
                 
             if hasattr(self.client, 'institutional_investors'):
                 inst = safe_fetch(self.client.institutional_investors, stock_id, start_date, end_date)
                 institutional = calc_institutional_score(stock_id, inst)
+                data_available["institutional"] = not inst.empty
                 
             technical = calc_technical_score(stock_id, price)
             
@@ -77,6 +80,10 @@ class MultiFactorModel:
                 "warrant": round(warrant_s, 4),
                 "sentiment": round(sentiment, 4),
                 "close_price": round(price["Close"].iloc[-1], 2) if "Close" in price.columns else 0,
+                "price_date": pd.Timestamp(
+                    price["date"].iloc[-1] if "date" in price else price.index[-1]
+                ).date().isoformat(),
+                "data_available": data_available,
             }
         except Exception as e:
             logger.debug(f"Failed to score {stock_id}: {e}")
