@@ -231,4 +231,4 @@ docker run --rm -it -v $(pwd)/data:/app/data -v $(pwd)/reports:/app/reports \
 - **資料源**：
   - **TW**：TWSE OpenAPI（PER/PBR/殖利率，免 Token）+ FinMind（股價/營收/法人/融資/股利，匿名或 Token）+ twstock（備用）
   - **US/JP**：只有圖形介面「多因子分析」用 yfinance 取價。CLI `analyze` 不會切換到這組來源；`score --market US` 或 `JP` 會在列出股票池時失敗。
-- **模型檔**：`models/short_term_model.txt` 由 `train-model` 產出，需掛載 `/app/models` 才能在容器間共用。`.gitignore` 預設忽略 `models/`。
+- **模型檔**：`models/short_term_model.txt` 由 `train-model` 產出，需掛載 `/app/models` 才能在容器間共用。`.gitignore` 有 `models/` 規則，但 `models/short_term_model.txt` 與 `models/short_term_model_reg.txt` 在加入該規則前就已提交，因此仍被版控追蹤；要讓忽略規則生效需先 `git rm --cached`。詳見 [docs/AUDIT_REPORT.md](docs/AUDIT_REPORT.md) 的 S-4。

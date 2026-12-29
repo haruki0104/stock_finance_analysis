@@ -9,9 +9,11 @@
 
 ## 文件導覽
 
+- [使用指南](docs/USAGE.md)：安裝、環境變數、指令總覽、故障排除。**建議從這裡開始。**
 - [研究與績效分析](docs/RESEARCH.md)：個股分析、因子評分、回測、歷史資料格式、投資組合報酬和限制。
 - [現股交易操作](docs/TRADING.md)：圖形介面、中文指令選單、凱基測試與正式交易、交割款和故障處理。
 - [Docker 操作](DOCKER.md)：研究服務與本機模擬交易的容器操作。
+- [規格與資安查核報告](docs/AUDIT_REPORT.md)：文件與實作的逐條比對、資安發現與驗證證據。
 
 ## 安裝
 
@@ -38,9 +40,13 @@ python src/main.py analyze 2330
 
 # 執行歷史策略回測
 python src/main.py backtest --days 90 --strategy multifactor --max-stocks 25
+
+# 評估買進區間與賣出價位（個股或貴金屬）
+python src/main.py levels 2330
+python src/main.py metals
 ```
 
-圖形介面左側可切換「現股交易」和「多因子分析」。兩個模組共用同一個應用程式，但研究邏輯和實際送單流程分開。完整研究操作請看 [docs/RESEARCH.md](docs/RESEARCH.md)，正式交易前請看 [docs/TRADING.md](docs/TRADING.md)。
+圖形介面左側有三個頁面：「現股交易」、「多因子分析」和「價位評估」。三者共用同一個應用程式，但研究邏輯和實際送單流程分開。完整操作請看 [docs/USAGE.md](docs/USAGE.md)，正式交易前請看 [docs/TRADING.md](docs/TRADING.md)。
 
 ## 研究資料來源
 

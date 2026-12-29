@@ -29,5 +29,14 @@ reports/*.csv
 *.swp
 *.swo
 
-# opencode session logs
+# KGI SuperPy vendor SDK: proprietary binaries, install per the official guide
+KGI_CGCrypt
+libCGCrypt.so
+errMsg.ini
+
+# Local broker login scratch; never commit credentials or PII
+kgi_key_test/
+
+# Agent / tool scratch (session logs may contain pasted data)
 session-ses_*.md
+.antigravitycli/
