@@ -63,7 +63,7 @@ def _market_clients():
 def cli(ctx, market):
     """台股多因子分析系統 - CLI (v1.1.0)"""
     ctx.obj = {"market": market}
-    if ctx.invoked_subcommand not in {"trade", "portfolio"}:
+    if ctx.invoked_subcommand not in {"trade", "portfolio", "metals"}:
         _ensure_dirs()
         init_db()
         ctx.obj["client"] = _market_clients()[market]
@@ -333,6 +333,58 @@ def analyze(ctx, stock_id: str, years: int, as_json: bool):
         click.echo(json.dumps(result, ensure_ascii=False, indent=2))
     else:
         print_analysis_report(result)
+
+
+@cli.command()
+@click.argument("symbol", required=True)
+@click.option("--years", default=2, show_default=True, help="回看年數")
+@click.pass_context
+def levels(ctx, symbol, years):
+    """評估個股或貴金屬的買進區間與賣出價位"""
+    from src.analysis.metals import METALS, evaluate_metal, render_metal
+    from src.analysis.price_levels import LevelError, evaluate_levels, format_levels
+
+    code = symbol.strip()
+    if code.upper() in METALS:
+        for line in render_metal(evaluate_metal(code.upper())):
+            click.echo(line)
+        return
+
+    client = ctx.obj["client"]
+    end = datetime.now().strftime("%Y-%m-%d")
+    start = (datetime.now() - timedelta(days=int(years * 365) + 10)).strftime("%Y-%m-%d")
+    price = client.stock_price(code, start, end)
+    try:
+        result = evaluate_levels(price)
+    except LevelError as error:
+        raise click.ClickException(str(error)) from None
+    click.echo(format_levels(result, label=f"{code} ({ctx.obj['market']})"))
+
+
+@cli.command()
+def metals():
+    """黃金／白銀與台灣相關 ETF 的價位評估"""
+    from src.analysis.metals import (
+        CONSENSUS_AS_OF, MACRO_WATCH, evaluate_all, gold_silver_ratio, render_metal,
+    )
+
+    for result in evaluate_all():
+        for line in render_metal(result):
+            click.echo(line)
+        click.echo()
+
+    ratio = gold_silver_ratio()
+    if ratio:
+        click.echo(f"金銀比 {ratio['current']}（近一年均值 {ratio['mean_1y']}、"
+                   f"區間 {ratio['min_1y']}–{ratio['max_1y']}）："
+                   "數值偏高代表白銀相對黃金便宜")
+        click.echo()
+
+    click.echo(f"要盯的催化劑（情境參考 {CONSENSUS_AS_OF}）：")
+    for item in MACRO_WATCH:
+        click.echo(f"  - {item}")
+    click.echo()
+    click.echo("以上為依價格結構推導的情境規劃，不是預測，也不構成投資建議。")
 
 
 @cli.command()

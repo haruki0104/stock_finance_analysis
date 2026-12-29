@@ -28,6 +28,11 @@ python src/main.py backtest-etf --days 90
 # 兩週後驗證方向；YYYYMMDD 換成 backtest-etf 實際寫出的檔名日期
 python src/validate_prediction.py --record reports/prediction_record_YYYYMMDD.json
 
+# 買賣價位評估（個股或貴金屬；貴金屬代號見 metals 指令）
+python src/main.py levels 2330
+python src/main.py levels GC=F --years 2
+python src/main.py metals
+
 # 模型訓練與每週訊號
 python src/main.py train-model --max-stocks 100 --years 2
 python src/main.py weekly-signal --top-n 5
@@ -92,6 +97,25 @@ python src/main.py schedule --daemon --watch 2330 \
 可另用 `--benchmark` 提供含息基準 CSV，欄位為 `date,close`。預設 `--universe tw`，基準使用證交所發行量加權股價報酬指數。`--universe 0050` 不會自行載入成份股，股票池仍來自 `universe.csv`；這個旗標同時要求 0050 含息買進持有基準，否則指令會拒絕執行。不要以今日成份股回填整段歷史。`data/0050_total_return.csv` 是自備檔路徑，專案沒有附上這份基準。
 
 回測每週最後交易日收盤後選股，下一個交易日以開盤價及滑價估計成交，納入交易成本、股利和公司行動。固定權重會沿用至樣本外。產出的績效是模型估計，仍受資料品質、流動性和市場制度差異影響。
+
+## 買賣價位評估
+
+`levels` 與 `metals` 依價格結構推導買進區間、賣出價位、停損與部位建議，個股與貴金屬共用同一套規則（`src/analysis/price_levels.py`）。圖形介面「價位評估」頁提供相同內容與標示價位的走勢圖。
+
+推導方式全部來自價格序列，不含預測或外部目標價：
+
+- **支撐／壓力**：20／60／252 日高低點，以及 5／10／20／50／100／200 日均線。
+- **波動尺度**：ATR(14) 決定價位帶寬度與停損距離。
+- **買進區間**：20 日低點（+1 ATR）、60 日低點（+0.75 ATR）、跌破 60 日低點（−0.5～−1.5 ATR），資金 30%／40%／30% 分三批。
+- **賣出價位**：現價之上的結構壓力（20／60 日高點、MA50／MA100／MA200、52 週高點），相距不到半個 ATR 者併為同一帶，最多取三帶。
+- **停損**：最深買進區間下緣再往下 1 個 ATR，跌破視為結構破壞。
+- **部位**：以「單筆風險預算（預設 1% 資金）÷ 進場到停損的距離」回推，僅為估算。
+
+結構基準刻意用 60 日低點而非 52 週低點：長期上升的標的（例如一年內翻倍）其 52 週低點可能遠在現價之下，拿它當深水區與停損會得出沒有意義的距離。52 週高低點仍會列出作為背景。
+
+貴金屬的機構情境參考（`src/analysis/metals.py` 的 `CONSENSUS`）是人工維護的靜態資料，附 `as_of` 日期，不會自動更新，也不參與價位計算。金銀比偏高代表白銀相對黃金便宜，但白銀波動約為黃金的 1.25 倍，同樣資金下部位應更小。
+
+這些價位是情境規劃，不是預測，也不構成投資建議；機構目標價離散度很大，請自行核對即時報價並控制部位。價格資料來自 yfinance（貴金屬期貨與台灣 ETF）；台股走 TWSE／FinMind。
 
 ## 股票代號與資料檢查
 

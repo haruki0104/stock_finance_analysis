@@ -10,6 +10,7 @@ from src.features.technical import calc_technical_score
 from src.features.warrant import calc_warrant_score
 from src.features.sentiment import calc_sentiment_score
 from src.config import SCORE_WEIGHTS
+from src.analysis.price_levels import LevelError, evaluate_levels, render_levels
 from src.backtest.engine import BacktestEngine
 from src.backtest.strategies import SingleStockStrategy
 from src.model.multi_factor import safe_fetch
@@ -169,6 +170,12 @@ def analyze_stock(stock_id: str, years: int = 2) -> dict:
         recommendations.append("技術面偏弱")
 
     details["recommendations"] = recommendations
+
+    try:
+        details["levels"] = evaluate_levels(price)
+    except LevelError:
+        details["levels"] = None
+
     return details
 
 
@@ -210,6 +217,12 @@ def print_analysis_report(details: dict):
         bar = "█" * int(sc["score"] * 20) + "░" * (20 - int(sc["score"] * 20))
         print(f"    {name:15s} {bar} {sc['score']:.3f} (權重{sc['weight']*100:.0f}%) - {sc['description']}")
     print(f"{'='*55}")
+    levels = details.get("levels")
+    if levels:
+        print("  價位評估（依價格結構與 ATR 推導，非預測）:")
+        for line in render_levels(levels):
+            print(f"    {line}")
+        print(f"{'='*55}")
     print(f"  建議:")
     for rec in details.get("recommendations", []):
         print(f"    • {rec}")

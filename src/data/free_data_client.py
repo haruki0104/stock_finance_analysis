@@ -18,6 +18,24 @@ TWSE_BASE = "https://www.twse.com.tw"
 TWSE_OPENAPI = "https://openapi.twse.com.tw/v1"
 
 
+def _number(value):
+    """解析 TWSE 數值欄位。
+
+    除權息日的漲跌價差是 'X0.00'，停牌或無成交可能是 '--' 或空字串；
+    這些一律回 None，不可讓整批資料因此被丟棄。
+    """
+    text = str(value).replace(",", "").strip()
+    try:
+        return float(text)
+    except ValueError:
+        return None
+
+
+def _integer(value):
+    number = _number(value)
+    return int(number) if number is not None else None
+
+
 class FreeDataClient:
     def __init__(self):
         # Session with retry policy for transient HTTP errors (429/5xx)
@@ -86,20 +104,25 @@ class FreeDataClient:
                     logger.debug(f"STOCK_DAY JSON decode failed {stock_id} {date_str}: {e}")
                     return []
                 if data and isinstance(data, dict) and data.get("stat") == "OK" and data.get("data"):
-                    return [
-                        {
+                    # TWSE STOCK_DAY 欄位順序：
+                    # 日期, 成交股數, 成交金額, 開盤價, 最高價, 最低價, 收盤價, 漲跌價差, 成交筆數, 註記
+                    rows = []
+                    for r in data["data"]:
+                        row = {
                             "date": self._parse_twse_date(r[0]),
                             "stock_id": stock_id,
-                            "Open": float(r[2].replace(",", "")),
-                            "High": float(r[3].replace(",", "")),
-                            "Low": float(r[4].replace(",", "")),
-                            "Close": float(r[5].replace(",", "")),
-                            "Volume": int(r[1].replace(",", "")),
-                            "Amount": float(r[6].replace(",", "")),
-                            "Change": float(r[7].replace(",", "")),
+                            "Open": _number(r[3]),
+                            "High": _number(r[4]),
+                            "Low": _number(r[5]),
+                            "Close": _number(r[6]),
+                            "Volume": _integer(r[1]),
+                            "Amount": _number(r[2]),
+                            "Change": _number(r[7]),
                         }
-                        for r in data["data"]
-                    ]
+                        if any(row[key] is None for key in ("Open", "High", "Low", "Close")):
+                            logger.debug(f"STOCK_DAY unparsable prices {stock_id} {r[0]}: {r}")
+                        rows.append(row)
+                    return rows
             except Exception as e:
                 logger.debug(f"STOCK_DAY fail {stock_id} {date_str}: {e}")
             return []
